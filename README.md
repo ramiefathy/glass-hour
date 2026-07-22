@@ -38,12 +38,13 @@ the Worker owns only `/murder-mystery` and `/murder-mystery/*`.
 Before deploying, authenticate with `npx wrangler whoami`, then run:
 
 ```bash
-npx wrangler deploy
+npm run deploy
 ```
 
 The source game files remain at the repository root for local QA. The exact
-published runtime is in `public/murder-mystery/`, so source and deployed files
-can be reviewed independently.
+published runtime is in `public/murder-mystery/`. `npm run deploy` first
+synchronizes that directory from the source assets, then enforces byte-for-byte
+parity and static-delivery tests before Cloudflare accepts a deployment.
 
 ## Controls
 
