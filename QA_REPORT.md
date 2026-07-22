@@ -97,7 +97,7 @@ Verified in Chromium:
 - accusation-draft reset between cases and idempotent closed-case resume;
 - articulated suspect creation and evidence-reactive dialogue state.
 
-The test uses an in-page storage implementation because the sandbox blocks browser navigation to localhost. It passes the exact saved JSON into a fresh document, exercising serialization, normalization, Continue state, settings restoration, and resume logic.
+The browser UI test uses an in-page storage implementation to isolate reload behavior: it passes the exact saved JSON into a fresh document, exercising serialization, normalization, Continue state, settings restoration, and resume logic. A separate local-HTTP player-client pass verifies hosted navigation, scene entry, movement, visual capture, and text-state output.
 
 ### 2.6 Real WebGL and scene-budget pass — PASS
 
