@@ -181,12 +181,16 @@ const commonEvidence = {
       sloane: {
         summary: 'Cross’s office line was connected continuously from 8:59 to 9:10.',
         detail:
-          'The exchange operator initialled two tariff marks during the call. Cross’s phone alibi is independently corroborated in this case variant.'
+          'The exchange operator initialled two tariff marks during the call. Cross’s phone alibi is independently corroborated in this case variant.',
+        tags: {},
+        directFor: []
       },
       cross: {
         summary: 'Cross’s office line never connected; the receiver was merely off-hook.',
         detail:
-          'The exchange shows no trunk assignment and no operator tariff marks. Cross could leave the receiver open and move through the workshop corridor unseen.'
+          'The exchange shows no trunk assignment and no operator tariff marks. Cross could leave the receiver open and move through the workshop corridor unseen.',
+        tags: { cross: ['opportunity'] },
+        directFor: ['cross']
       }
     },
     tags: {
@@ -232,12 +236,16 @@ const commonEvidence = {
       sloane: {
         summary: 'The hidden winding key bears only old service wear.',
         detail:
-          'The oil is oxidised and the contact marks predate the murder. Its concealment reflects Cross’s unauthorised servicing, but it does not tie him to the fatal sequence.'
+          'The oil is oxidised and the contact marks predate the murder. Its concealment reflects Cross’s unauthorised servicing, but it does not tie him to the fatal sequence.',
+        tags: {},
+        directFor: []
       },
       cross: {
         summary: 'Fresh tool marks on the key match the scored clock latch.',
         detail:
-          'The key’s shoulder carries bright brass transfer and a burr matching the latch kerf. It was used as a lever during the recent sabotage.'
+          'The key’s shoulder carries bright brass transfer and a burr matching the latch kerf. It was used as a lever during the recent sabotage.',
+        tags: { cross: ['means'] },
+        directFor: ['cross']
       }
     },
     tags: {
@@ -257,12 +265,16 @@ const commonEvidence = {
       sloane: {
         summary: 'The vial contains the same aconitine derivative found in Elias’s cordial.',
         detail:
-          'The stopper carries juniper oil and a linen fibre matching the wiped glass stem. One research ampoule is missing from Sloane’s controlled-drug inventory.'
+          'The stopper carries juniper oil and a linen fibre matching the wiped glass stem. One research ampoule is missing from Sloane’s controlled-drug inventory.',
+        tags: { sloane: ['means'] },
+        directFor: ['sloane']
       },
       cross: {
         summary: 'The vial contains prescribed chloral at a non-lethal concentration.',
         detail:
-          'The lot number appears on Elias’s signed sleep prescription. The cordial residue is consistent with his ordinary dose and cannot explain the fatal injury.'
+          'The lot number appears on Elias’s signed sleep prescription. The cordial residue is consistent with his ordinary dose and cannot explain the fatal injury.',
+        tags: {},
+        directFor: []
       }
     },
     tags: {
@@ -293,12 +305,14 @@ const commonEvidence = {
       sloane: {
         summary: 'Elias summoned the medical library at 8:57; Sloane acknowledged the bell.',
         detail:
-          'The brass annunciator flag was reset by hand. Sloane’s initials appear in the duty column, placing him on the service route immediately before the blackout.'
+          'The brass annunciator flag was reset by hand. Sloane’s initials appear in the duty column, placing him on the service route immediately before the blackout.',
+        tags: { sloane: ['opportunity'] }
       },
       cross: {
         summary: 'Elias summoned the workshop at 8:57; no acknowledgement was logged.',
         detail:
-          'The annunciator remained raised until after the body was found. Cross claimed he never saw it, but the route from his office to the clock passes the panel.'
+          'The annunciator remained raised until after the body was found. Cross claimed he never saw it, but the route from his office to the clock passes the panel.',
+        tags: { cross: ['opportunity'] }
       }
     },
     tags: {
@@ -328,6 +342,15 @@ const commonEvidence = {
     summary: 'Searching the workshop first preserved a fresh oil smear before the bench was handled.',
     detail:
       'The proprietary clove-scented oil appears on Cross’s private lathe, the hidden winding key, and—only in the mechanism variant—the scored latch fragment.',
+    variants: {
+      sloane: {
+        tags: {},
+        directFor: []
+      },
+      cross: {
+        tags: { cross: ['means'] }
+      }
+    },
     tags: {
       cross: ['means']
     }
@@ -352,6 +375,10 @@ const commonEvidence = {
     summary: 'Interviewed first, Sloane produced a handwritten medication card before he could compare stories.',
     detail:
       'The card records Elias’s usual chloral dose. In the mechanism variant it clears the cordial residue; in the toxicology variant a blank line exposes an unrecorded research compound.',
+    variants: {
+      sloane: { tags: { sloane: ['means'] } },
+      cross: { tags: {} }
+    },
     tags: {
       sloane: ['means']
     }
@@ -911,33 +938,117 @@ export function createInitialState() {
 export function normalizeState(raw) {
   const base = createInitialState();
   if (!raw || typeof raw !== 'object' || raw.version !== GAME_VERSION) return base;
-  return {
-    ...base,
-    ...raw,
-    evidence: Array.isArray(raw.evidence) ? [...new Set(raw.evidence)] : [],
-    testimony: Array.isArray(raw.testimony) ? [...new Set(raw.testimony)] : [],
-    deductions: Array.isArray(raw.deductions) ? [...new Set(raw.deductions)] : [],
-    inspected: Array.isArray(raw.inspected) ? [...new Set(raw.inspected)] : [],
-    contradictions: Array.isArray(raw.contradictions) ? [...new Set(raw.contradictions)] : [],
-    choices: Array.isArray(raw.choices) ? raw.choices : [],
-    dialogue: {
-      mara: {
-        asked: raw.dialogue?.mara?.asked || [],
-        presented: raw.dialogue?.mara?.presented || []
-      },
-      sloane: {
-        asked: raw.dialogue?.sloane?.asked || [],
-        presented: raw.dialogue?.sloane?.presented || []
-      },
-      cross: {
-        asked: raw.dialogue?.cross?.asked || [],
-        presented: raw.dialogue?.cross?.presented || []
-      }
-    },
-    settings: { ...base.settings, ...(raw.settings || {}) },
-    positions: raw.positions || {},
-    flags: { ...base.flags, ...(raw.flags || {}) }
+
+  const enumValue = (value, allowed, fallback = null) => (allowed.includes(value) ? value : fallback);
+  const finite = (value, fallback, min = -Infinity, max = Infinity) => {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
   };
+  const uniqueKnown = (value, catalogue) =>
+    Array.isArray(value) ? [...new Set(value.filter((id) => typeof id === 'string' && catalogue[id]))] : [];
+
+  const forensicPriority = enumValue(raw.forensicPriority, ['toxicology', 'mechanism']);
+  const rawVariant = enumValue(raw.variant, ['sloane', 'cross']);
+  const variant = forensicPriority === 'toxicology' ? 'sloane' : forensicPriority === 'mechanism' ? 'cross' : rawVariant;
+  const resolvedPriority = forensicPriority || (variant === 'sloane' ? 'toxicology' : variant === 'cross' ? 'mechanism' : null);
+
+  const evidence = uniqueKnown(raw.evidence, commonEvidence).filter((id) => {
+    const branch = commonEvidence[id].branch;
+    return !branch || branch === variant;
+  });
+  const validEvidence = new Set(evidence);
+  const validTestimony = uniqueKnown(raw.testimony, testimony).filter((id) => {
+    const branch = testimony[id].branch;
+    return !branch || branch === variant;
+  });
+  const validDeductions = uniqueKnown(raw.deductions, DEDUCTIONS).filter((id) => {
+    const branch = DEDUCTIONS[id].branch;
+    return !branch || branch === variant;
+  });
+
+  const dialogue = {};
+  for (const suspectId of Object.keys(SUSPECTS)) {
+    const allowedTopics = new Set((ASK_TOPICS[suspectId] || []).map((topic) => topic.id));
+    const source = raw.dialogue?.[suspectId] || {};
+    dialogue[suspectId] = {
+      asked: Array.isArray(source.asked)
+        ? [...new Set(source.asked.filter((id) => typeof id === 'string' && allowedTopics.has(id)))]
+        : [],
+      presented: Array.isArray(source.presented)
+        ? [...new Set(source.presented.filter((id) => typeof id === 'string' && validEvidence.has(id)))]
+        : []
+    };
+  }
+
+  const searchPriority = enumValue(raw.searchPriority, ['archive', 'workshop']);
+  const interviewFirst = enumValue(raw.interviewFirst, Object.keys(SUSPECTS));
+  const confrontationTone = enumValue(raw.confrontationTone, ['measured', 'pressure']);
+  const choices = Object.entries({
+    forensicPriority: resolvedPriority,
+    searchPriority,
+    firstInterview: interviewFirst,
+    confrontationTone
+  })
+    .filter(([, value]) => value)
+    .map(([key, value]) => ({ key, value }));
+
+  const positions = {};
+  if (raw.positions && typeof raw.positions === 'object') {
+    for (const act of [1, 2, 3, 4]) {
+      const source = raw.positions[act] || raw.positions[String(act)];
+      if (!source || typeof source !== 'object') continue;
+      const x = finite(source.x, NaN, -25, 25);
+      const y = finite(source.y, NaN, 0.8, 3.2);
+      const z = finite(source.z, NaN, -25, 25);
+      const yaw = finite(source.yaw, NaN, -Math.PI * 4, Math.PI * 4);
+      const pitch = finite(source.pitch, NaN, -1.45, 1.45);
+      if ([x, y, z, yaw, pitch].every(Number.isFinite)) positions[act] = { x, y, z, yaw, pitch };
+    }
+  }
+
+  const normalized = {
+    ...base,
+    version: GAME_VERSION,
+    started: Boolean(raw.started),
+    act: Math.round(finite(raw.act, 1, 1, 4)),
+    forensicPriority: resolvedPriority,
+    variant,
+    searchPriority,
+    interviewFirst,
+    confrontationTone,
+    evidence,
+    testimony: validTestimony,
+    deductions: validDeductions,
+    dialogue,
+    contradictions: Array.isArray(raw.contradictions)
+      ? [...new Set(raw.contradictions.filter((id) => typeof id === 'string' && SUSPECTS[id]))]
+      : [],
+    inspected: uniqueKnown(raw.inspected, commonEvidence).filter((id) => {
+      const branch = commonEvidence[id].branch;
+      return !branch || branch === variant;
+    }),
+    choices,
+    ending: null,
+    playSeconds: finite(raw.playSeconds, 0, 0, 60 * 60 * 48),
+    settings: {
+      quality: enumValue(raw.settings?.quality, ['auto', 'low', 'balanced', 'high'], 'auto'),
+      reduceMotion: Boolean(raw.settings?.reduceMotion),
+      largeText: Boolean(raw.settings?.largeText),
+      sensitivity: finite(raw.settings?.sensitivity, base.settings.sensitivity, 0.0008, 0.006)
+    },
+    positions,
+    flags: Object.fromEntries(
+      Object.keys(base.flags).map((key) => [key, Boolean(raw.flags?.[key])])
+    )
+  };
+
+  const endingSuspect = enumValue(raw.ending?.suspectId, Object.keys(SUSPECTS));
+  const endingIds = Array.isArray(raw.ending?.selectedIds)
+    ? [...new Set(raw.ending.selectedIds.filter((id) => hasAnyItem(normalized, id)))].slice(0, 5)
+    : [];
+  if (endingSuspect && normalized.variant) normalized.ending = evaluateAccusation(normalized, endingSuspect, endingIds);
+
+  return normalized;
 }
 
 export function itemAvailableForState(state, id) {

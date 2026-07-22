@@ -56,6 +56,7 @@ parity and static-delivery tests before Cloudflare accepts a deployment.
 | Move faster | `Shift` |
 | Open case file | `N` |
 | Open controls | `C` |
+| Toggle fullscreen | `F` |
 | Release mouse / close a dialog | `Escape` |
 | Navigate interface | `Tab`, `Shift+Tab`, arrow keys where applicable |
 | Activate focused control | `Enter` or `Space` |
@@ -65,11 +66,12 @@ The 3D movement layer requires keyboard and mouse. The notebook, dialogue, setti
 ## Technical profile
 
 - **Renderer:** Three.js r160, bundled locally in `vendor/three.module.min.js`.
-- **Fallbacks:** two version-pinned CDN module URLs are attempted only if the local renderer is missing or unreadable.
+- **Renderer loading:** the version-pinned local bundle is the sole renderer source, matching the deployed route's strict `script-src 'self'` policy.
 - **Normal network requirement:** none after the folder is downloaded.
 - **Persistence:** `localStorage`, key `the-glass-hour-save-v1`.
 - **Rendering:** WebGL2 when available, WebGL fallback through Three.js, ACES filmic tone mapping, fog, composed spot/point/hemisphere lighting, and quality-adaptive shadows.
 - **Adaptive quality:** Auto mode selects a conservative tier from hardware hints and can reduce pixel ratio or shadows after a sustained low-frame-rate window. Manual High, Balanced, and Low modes are also available.
+- **Performance layer:** articulated procedural suspects use blinking, breathing, gaze, personality fidgets, dialogue reactions, and cinematic accusation/ending staging without external character assets.
 - **Asset policy:** no external model, texture, audio, font, or animation files. Environments and characters are procedural primitive compositions.
 
 ## Project layout
@@ -105,7 +107,9 @@ cd glass-hour
 bash tests/run_all.sh
 ```
 
-The WebGL test uses `xvfb-run` when available. Without a virtual display it is reported as skipped rather than silently treated as passed. See `QA_REPORT.md` for the delivery run, measurements, and test limitations.
+The WebGL test runs directly in a macOS graphical session, uses `xvfb-run` when available on Linux, and otherwise reports the stage as skipped rather than silently treating it as passed. See `QA_REPORT.md` for the delivery run, measurements, and test limitations.
+
+Browser tests write current screenshots to `tests/` by default. For a clean-tree verification, set `GLASS_HOUR_ARTIFACT_DIR` to a temporary directory; animated frame timing means regenerated PNG bytes are review artifacts, not deterministic golden snapshots.
 
 ## Resetting a case
 

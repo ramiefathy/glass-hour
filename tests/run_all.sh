@@ -27,6 +27,8 @@ python3 tests/browser_smoke.py
 printf '\n[7/7] Real WebGL smoke test\n'
 if command -v xvfb-run >/dev/null 2>&1; then
   xvfb-run -a python3 tests/browser_webgl_smoke.py
+elif [[ "$(uname -s)" == "Darwin" ]]; then
+  python3 tests/browser_webgl_smoke.py
 else
   printf 'SKIP: xvfb-run is not available. Run browser_webgl_smoke.py in a graphical session or install Xvfb.\n'
 fi

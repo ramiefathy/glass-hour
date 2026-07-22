@@ -1212,3 +1212,150 @@ select {
     min-height: 88vh;
   }
 }
+
+/* Diegetic performance framing: preserve the 3D suspect in the shot while the
+   transcript remains fully keyboard-operable on a high-contrast surface. */
+.modal-backdrop.interrogation-backdrop,
+.modal-backdrop.accusation-backdrop,
+.modal-backdrop.ending-backdrop {
+  place-items: stretch;
+  align-items: center;
+  justify-content: flex-end;
+  padding: clamp(0.7rem, 2vw, 1.5rem);
+  backdrop-filter: none;
+}
+
+.modal-backdrop.interrogation-backdrop {
+  background: linear-gradient(90deg, rgba(1, 5, 7, 0.08) 0%, rgba(1, 5, 7, 0.2) 36%, rgba(1, 5, 7, 0.86) 63%, rgba(1, 5, 7, 0.94) 100%);
+}
+
+.modal-backdrop.accusation-backdrop {
+  background: linear-gradient(90deg, rgba(1, 5, 7, 0.14) 0%, rgba(1, 5, 7, 0.35) 32%, rgba(1, 5, 7, 0.9) 62%, rgba(1, 5, 7, 0.96) 100%);
+}
+
+.modal-backdrop.ending-backdrop {
+  background: linear-gradient(90deg, rgba(1, 5, 7, 0.06) 0%, rgba(1, 5, 7, 0.22) 42%, rgba(1, 5, 7, 0.91) 68%, rgba(1, 5, 7, 0.97) 100%);
+}
+
+.modal.interrogation,
+.modal.accusation-cinematic,
+.modal.ending-cinematic {
+  min-height: min(37rem, 88vh);
+  max-height: min(54rem, 94vh);
+  background:
+    linear-gradient(rgba(7, 17, 22, 0.965), rgba(7, 17, 22, 0.985)),
+    repeating-linear-gradient(0deg, transparent 0 31px, rgba(121, 197, 209, 0.04) 32px);
+  box-shadow: -22px 24px 90px rgba(0, 0, 0, 0.72), inset 1px 0 rgba(121, 197, 209, 0.1);
+  animation: evidence-panel-arrive 320ms cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+.modal.interrogation {
+  width: min(54rem, 64vw);
+}
+
+.modal.accusation-cinematic {
+  width: min(62rem, 69vw);
+}
+
+.modal.accusation-cinematic.accusation-confirmation {
+  width: min(43rem, 53vw);
+  min-height: 0;
+}
+
+.modal.ending-cinematic {
+  width: min(48rem, 56vw);
+  min-height: min(34rem, 82vh);
+}
+
+@keyframes evidence-panel-arrive {
+  from { opacity: 0; transform: translateX(1.2rem); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.performance-read,
+.tribunal-read {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.7rem;
+  align-items: start;
+  margin: 0 0 0.8rem;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid rgba(121, 197, 209, 0.23);
+  border-left: 3px double rgba(121, 197, 209, 0.78);
+  background: rgba(121, 197, 209, 0.055);
+}
+
+.performance-read span,
+.tribunal-read span {
+  padding-top: 0.16rem;
+  color: var(--cyan-bright);
+  font-size: 0.61rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.performance-read p,
+.tribunal-read p {
+  margin: 0;
+  color: var(--paper-dim);
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-style: italic;
+  line-height: 1.48;
+}
+
+.tribunal-read {
+  grid-template-columns: 1fr;
+  margin-top: 1rem;
+}
+
+.modal.interrogation .dialogue-layout {
+  grid-template-columns: minmax(10rem, 0.62fr) minmax(18rem, 1.65fr);
+  gap: 1rem;
+}
+
+.modal.interrogation .dialogue-response {
+  min-height: 9rem;
+  background: rgba(3, 10, 12, 0.82);
+}
+
+.modal.ending-cinematic .ending-panel {
+  max-width: 43rem;
+  margin-inline: auto;
+}
+
+body.reduce-motion .modal.interrogation,
+body.reduce-motion .modal.accusation-cinematic,
+body.reduce-motion .modal.ending-cinematic {
+  animation: none;
+}
+
+@media (max-width: 980px) {
+  .modal-backdrop.interrogation-backdrop,
+  .modal-backdrop.accusation-backdrop,
+  .modal-backdrop.ending-backdrop {
+    place-items: center;
+    padding: 0.6rem;
+    background: rgba(1, 5, 7, 0.86);
+    backdrop-filter: blur(4px);
+  }
+
+  .modal.interrogation,
+  .modal.accusation-cinematic,
+  .modal.accusation-cinematic.accusation-confirmation,
+  .modal.ending-cinematic {
+    width: min(76rem, 97vw);
+    max-height: 94vh;
+  }
+}
+
+@media (max-width: 780px) {
+  .modal.interrogation .dialogue-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .performance-read,
+  .tribunal-read {
+    grid-template-columns: 1fr;
+  }
+}

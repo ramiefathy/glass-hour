@@ -1,19 +1,20 @@
 # Known Issues — Delivery Build
 
-**Build date:** July 21, 2026  
+**Build date:** July 22, 2026
+
 **Blocking issues:** none known.
 
 ## Non-blocking limitations
 
-1. **Physical target-hardware profiling was not performed in this delivery environment.** The real-render automated pass used Chromium under Xvfb at 1440×900 and exceeded the 60 FPS target in all four scenes, but it is not a substitute for measurement on an actual M-series MacBook or representative integrated-GPU Windows laptop.
+1. **Representative cross-device profiling was not performed in this delivery environment.** The real-render automated pass used desktop Chromium at 1440×900 and exceeded the 60 FPS target in all four scenes, but it is not a substitute for measurements on a range of physical integrated-GPU laptops and browsers.
 
 2. **Human playtime has not been formally timed.** The interaction and content budget is designed for approximately 20–40 minutes on a first, reading-intensive playthrough. Automated tests verify reachability and branch depth, not human pacing.
 
 3. **Pointer Lock behavior depends on browser policy.** A user gesture is required before mouse-look can engage. `Escape` releases the pointer; clicking the scene resumes it. This is expected browser behavior, not a game-state failure.
 
-4. **Automated local-HTTP browser navigation was blocked by the delivery sandbox’s administrator policy.** Static path/status checks and inline real-module WebGL tests passed. The documented `python3 -m http.server` launch pattern should still receive a manual smoke check on the final target machine.
+4. **Automated checks use Chromium.** Firefox and Safari have not received the same end-to-end branch, fullscreen, Pointer Lock, and WebGL coverage in this delivery pass.
 
-5. **CDN fallbacks are contingency-only.** The game normally loads the bundled Three.js module offline. If that local file is removed or corrupted and the browser is offline, the renderer error screen appears rather than silently substituting a different version.
+5. **The bundled renderer is required.** The strict production content-security policy intentionally permits only same-origin scripts. If the local Three.js asset is removed or corrupted, the renderer error screen appears rather than importing third-party code at runtime.
 
 ## Defects not observed in delivery tests
 
