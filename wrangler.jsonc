@@ -6,11 +6,7 @@
   "workers_dev": false,
   "routes": [
     {
-      "pattern": "ramiefathy.com/murder-mystery",
-      "zone_name": "ramiefathy.com"
-    },
-    {
-      "pattern": "ramiefathy.com/murder-mystery/*",
+      "pattern": "ramiefathy.com/murder-mystery*",
       "zone_name": "ramiefathy.com"
     }
   ],
