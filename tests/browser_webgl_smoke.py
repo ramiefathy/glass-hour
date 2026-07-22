@@ -14,6 +14,7 @@ from PIL import Image, ImageStat
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+ARTIFACT_DIR = Path(os.environ.get('GLASS_HOUR_ARTIFACT_DIR', ROOT / 'tests'))
 
 
 def build_test_html() -> str:
@@ -36,6 +37,7 @@ def build_test_html() -> str:
 
     storage_mock = """
     <script>
+      window.__GLASS_HOUR_QA__ = true;
       const __memoryStorage = Object.create(null);
       Object.defineProperty(window, 'localStorage', {
         configurable: true,
@@ -70,14 +72,15 @@ def assert_scene_has_visual_variance(path: Path) -> None:
 
 
 async def main() -> None:
+    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
     html = build_test_html()
     errors: list[str] = []
     console_errors: list[str] = []
     screenshots = {
-        1: ROOT / 'tests' / 'webgl_act1_glasshouse.png',
-        2: ROOT / 'tests' / 'webgl_act2_investigation.png',
-        3: ROOT / 'tests' / 'webgl_act3_interrogation.png',
-        4: ROOT / 'tests' / 'webgl_act4_accusation.png',
+        1: ARTIFACT_DIR / 'webgl_act1_glasshouse.png',
+        2: ARTIFACT_DIR / 'webgl_act2_investigation.png',
+        3: ARTIFACT_DIR / 'webgl_act3_interrogation.png',
+        4: ARTIFACT_DIR / 'webgl_act4_accusation.png',
     }
 
     async with async_playwright() as p:
@@ -140,6 +143,81 @@ async def main() -> None:
             stats = await page.evaluate('window.__GLASS_HOUR_TEST__.renderStats()')
             act_metrics[act] = {**stats, 'fps': int(match.group(1)) if match else 0}
 
+        # The suspect layer is a real articulated performance system, not a static hotspot prop.
+        await page.evaluate("window.__GLASS_HOUR_TEST__.renderAct(3)")
+        await page.wait_for_timeout(700)
+        actor_baseline = await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()')
+        assert set(actor_baseline) == {'mara', 'sloane', 'cross'}
+        assert all(actor['articulatedMeshes'] >= 30 for actor in actor_baseline.values())
+
+        await page.evaluate("window.__GLASS_HOUR_TEST__.openDialogue('sloane')")
+        await page.wait_for_timeout(1250)
+        dialogue_camera = await page.evaluate('window.__GLASS_HOUR_TEST__.cameraSnapshot()')
+        assert dialogue_camera['director'] == {'mode': 'dialogue', 'focusId': 'sloane'}
+        dialogue_actor = (await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()'))['sloane']
+        assert -0.75 < dialogue_actor['screen'][0] < -0.18, dialogue_actor
+        await page.screenshot(path=str(ARTIFACT_DIR / 'webgl_dialogue_cinematic.png'), full_page=True)
+
+        await page.evaluate("window.__GLASS_HOUR_TEST__.triggerReaction('sloane', 'contradiction')")
+        mouth_samples = []
+        head_samples = []
+        for _ in range(7):
+            await page.wait_for_timeout(85)
+            sample = (await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()'))['sloane']
+            mouth_samples.append(sample['mouthScaleY'])
+            head_samples.append(sample['headRotation'])
+        reacted_actor = (await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()'))['sloane']
+        assert reacted_actor['reaction'] == 'contradiction'
+        assert max(mouth_samples) > 1.2, mouth_samples
+        assert max(abs(sample[1] - dialogue_actor['headRotation'][1]) for sample in head_samples) > 0.01
+        await page.click('#modal-close')
+
+        # A live quality change must dispose the allocated map synchronously; merely
+        # changing mapSize leaves Three.js rendering the old resolution.
+        shadow_probe = await page.evaluate('window.__GLASS_HOUR_TEST__.qualityResizeProbe()')
+        assert shadow_probe['before'] and all(item['hasMap'] for item in shadow_probe['before'])
+        assert all(item['size'] == [1024, 1024] for item in shadow_probe['afterHigh'])
+        assert all(not item['hasMap'] and item['allocatedSize'] == [0, 0] for item in shadow_probe['afterHigh']), shadow_probe
+        assert all(item['size'] == [512, 512] for item in shadow_probe['afterBalanced'])
+        await page.wait_for_timeout(500)
+        balanced_shadows = await page.evaluate('window.__GLASS_HOUR_TEST__.shadowSnapshot()')
+        assert balanced_shadows and all(item['allocatedSize'] == [512, 512] for item in balanced_shadows), balanced_shadows
+
+        # Accusation and resolution panels preserve an actor portrait in the open left third.
+        await page.evaluate("window.__GLASS_HOUR_TEST__.seedReadyForAccusation('toxicology')")
+        await page.evaluate('window.__GLASS_HOUR_TEST__.openAccusation()')
+        await page.locator('[data-accuse-suspect="sloane"]').click()
+        await page.wait_for_timeout(1200)
+        accusation_actor = (await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()'))['sloane']
+        assert -0.78 < accusation_actor['screen'][0] < -0.24, accusation_actor
+        await page.screenshot(path=str(ARTIFACT_DIR / 'webgl_accusation_cinematic.png'), full_page=True)
+        await page.click('#modal-close')
+
+        ending_cases = [
+            ('proved', 'toxicology', 'sloane', ['trial_memo', 'lab_toxicology', 'sloane_contradiction'], 'sloane', 'correct-sufficient'),
+            ('weak', 'mechanism', 'cross', ['trust_scrap', 'muddy_print', 'pocket_watch'], 'cross', 'correct-insufficient'),
+            # At the completed failure tableau the camera follows the actual culprit escaping,
+            # not the innocent person the detective has just accused.
+            ('wrong', 'toxicology', 'cross', ['forged_ledger', 'brass_key', 'switchboard_log'], 'sloane', 'incorrect'),
+        ]
+        for label, priority, accused, citations, focus_id, expected_type in ending_cases:
+            await page.evaluate("priority => window.__GLASS_HOUR_TEST__.seedReadyForAccusation(priority)", priority)
+            result = await page.evaluate(
+                "payload => window.__GLASS_HOUR_TEST__.forceEnding(payload.accused, payload.citations)",
+                {'accused': accused, 'citations': citations},
+            )
+            assert result['type'] == expected_type
+            await page.evaluate("window.__GLASS_HOUR_TEST__.setEndingProgress(1)")
+            await page.wait_for_timeout(120)
+            focused_actor = (await page.evaluate('window.__GLASS_HOUR_TEST__.npcSnapshot()'))[focus_id]
+            assert -0.78 < focused_actor['screen'][0] < -0.18, (label, focused_actor)
+            if label == 'wrong':
+                assert focused_actor['position'][0] > 6
+            await page.screenshot(path=str(ARTIFACT_DIR / f'webgl_ending_{label}.png'), full_page=True)
+            if label == 'wrong':
+                await page.screenshot(path=str(ARTIFACT_DIR / 'webgl_ending_wrong_escape.png'), full_page=True)
+            await page.click('#modal-close')
+
         fps_text = await page.locator('#fps-label').inner_text()
         match = re.search(r'(\d+)\s*FPS', fps_text)
         if not match:
@@ -187,7 +265,8 @@ async def main() -> None:
     for screenshot in screenshots.values():
         assert_scene_has_visual_variance(screenshot)
     print(
-        'Real WebGL smoke test passed: bundled Three.js loaded, context created, all procedural act builders rendered, '
+        'Real WebGL smoke test passed: bundled Three.js loaded, all procedural acts rendered, articulated NPC reactions '
+        'and cinematic framing executed, live shadow maps resized, and all ending tableaux rendered; '
         f'cold start was {boot_seconds:.2f}s, and the minimum scene telemetry was '
         f'{min(metric["fps"] for metric in act_metrics.values())} FPS. '
         f'Max scene budget: {max(metric["calls"] for metric in act_metrics.values())} draw calls / '

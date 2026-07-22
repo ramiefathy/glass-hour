@@ -13,7 +13,8 @@ import {
   act2Ready,
   act3Ready,
   evaluateAccusation,
-  getItem
+  getItem,
+  normalizeState
 } from '../core.js';
 
 const act1 = ['body_pattern', 'pocket_watch', 'cordial_glass', 'latch_fragment', 'muddy_print'];
@@ -108,7 +109,90 @@ function testRedHerringResolution() {
   assert.match(admission.text, /earlier|Eight thirty-four/);
 }
 
+function testVariantAwareAccusationMetadata() {
+  const sloaneState = seed('toxicology');
+  assert.deepEqual(getItem(sloaneState, 'switchboard_log').tags, {});
+  assert.deepEqual(getItem(sloaneState, 'switchboard_log').directFor, []);
+  assert.deepEqual(getItem(sloaneState, 'brass_key').tags, {});
+  assert.deepEqual(getItem(sloaneState, 'medical_vial').tags, { sloane: ['means'] });
+  assert.deepEqual(getItem(sloaneState, 'service_bell').tags, { sloane: ['opportunity'] });
+  assert.deepEqual(getItem(sloaneState, 'oil_sample').tags, {});
+  assert.deepEqual(getItem(sloaneState, 'first_sloane_dosecard').tags, { sloane: ['means'] });
+  const falseCrossChain = evaluateAccusation(sloaneState, 'cross', ['forged_ledger', 'brass_key', 'switchboard_log']);
+  assert.deepEqual(falseCrossChain.coverage, { motive: true, means: false, opportunity: false, direct: false });
+
+  const crossState = seed('mechanism');
+  assert.deepEqual(getItem(crossState, 'switchboard_log').tags, { cross: ['opportunity'] });
+  assert.deepEqual(getItem(crossState, 'switchboard_log').directFor, ['cross']);
+  assert.deepEqual(getItem(crossState, 'brass_key').tags, { cross: ['means'] });
+  assert.deepEqual(getItem(crossState, 'medical_vial').tags, {});
+  assert.deepEqual(getItem(crossState, 'medical_vial').directFor, []);
+  assert.deepEqual(getItem(crossState, 'service_bell').tags, { cross: ['opportunity'] });
+  assert.deepEqual(getItem(crossState, 'oil_sample').tags, { cross: ['means'] });
+  assert.deepEqual(getItem(crossState, 'first_sloane_dosecard').tags, {});
+}
+
+function testSaveNormalization() {
+  const seeded = seed('toxicology');
+  const raw = JSON.parse(JSON.stringify(seeded));
+  raw.act = 99;
+  raw.variant = 'cross';
+  raw.searchPriority = '<img src=x onerror=alert(1)>';
+  raw.interviewFirst = 'nobody';
+  raw.confrontationTone = 'threaten';
+  raw.evidence.push('lab_mechanism', 'unknown_item', 'trial_memo');
+  raw.inspected = ['body_pattern', 'lab_mechanism', 'unknown_item'];
+  raw.choices.push(
+    { key: 'forensicPriority', value: 'mechanism' },
+    { key: 'forensicPriority', value: 'toxicology' },
+    { key: 'unknown', value: '<script>' }
+  );
+  raw.dialogue.mara.asked = ['timeline', '<svg/onload=alert(1)>'];
+  raw.dialogue.mara.presented = ['trial_memo', 'unknown_item'];
+  raw.contradictions = ['sloane', '<script>'];
+  raw.positions = {
+    1: { x: 'NaN', y: 1.6, z: 0, yaw: 0, pitch: 0 },
+    4: { x: 999, y: -20, z: -999, yaw: 99, pitch: -99 }
+  };
+  raw.settings = {
+    quality: '<script>alert(1)</script>',
+    sensitivity: 'Infinity',
+    reduceMotion: true,
+    largeText: true
+  };
+  raw.ending = {
+    suspectId: 'sloane',
+    selectedIds: ['trial_memo', 'lab_toxicology', 'service_bell', '<img>'],
+    title: '<img src=x onerror=alert(1)>',
+    text: '<script>alert(1)</script>'
+  };
+
+  const normalized = normalizeState(raw);
+  assert.equal(normalized.act, 4);
+  assert.equal(normalized.variant, 'sloane', 'forensic priority must control the branch');
+  assert.equal(normalized.forensicPriority, 'toxicology');
+  assert.equal(normalized.searchPriority, null);
+  assert.equal(normalized.interviewFirst, null);
+  assert.equal(normalized.confrontationTone, null);
+  assert.equal(normalized.evidence.includes('lab_mechanism'), false);
+  assert.equal(normalized.evidence.includes('unknown_item'), false);
+  assert.deepEqual(normalized.inspected, ['body_pattern']);
+  assert.deepEqual(normalized.choices, [{ key: 'forensicPriority', value: 'toxicology' }]);
+  assert.deepEqual(normalized.dialogue.mara.asked, ['timeline']);
+  assert.deepEqual(normalized.dialogue.mara.presented, ['trial_memo']);
+  assert.deepEqual(normalized.contradictions, ['sloane']);
+  assert.equal(normalized.positions[1], undefined);
+  assert.deepEqual(normalized.positions[4], { x: 25, y: 0.8, z: -25, yaw: Math.PI * 4, pitch: -1.45 });
+  assert.equal(normalized.settings.quality, 'auto');
+  assert.equal(normalized.settings.sensitivity, createInitialState().settings.sensitivity);
+  assert.equal(normalized.ending.type, 'correct-sufficient');
+  assert.equal(normalized.ending.title, 'CASE PROVED');
+  assert.equal(normalized.ending.text.includes('<script>'), false);
+}
+
 testSloaneBranch();
 testCrossBranch();
 testRedHerringResolution();
-console.log('All core branch, ending, gate, and red-herring tests passed.');
+testVariantAwareAccusationMetadata();
+testSaveNormalization();
+console.log('All core branch, ending, gate, red-herring, variant-metadata, and save-normalization tests passed.');

@@ -29,11 +29,8 @@ import {
   completionStats
 } from './core.js';
 
-const THREE_SOURCES = [
-  './vendor/three.module.min.js',
-  'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js',
-  'https://unpkg.com/three@0.160.0/build/three.module.min.js'
-];
+const THREE_SOURCES = ['./vendor/three.module.min.js'];
+const QA_MODE = Boolean(globalThis.__GLASS_HOUR_QA__ || new URLSearchParams(location.search).has('qa'));
 
 const $ = (selector) => document.querySelector(selector);
 const dom = {
@@ -105,15 +102,18 @@ let fpsDisplayTimer = 0;
 let autosaveTimer = 0;
 let bootTime = performance.now();
 let autoQualityAssessed = false;
+let autoQualityStableSeconds = 0;
+let autoQualityRecoverySeconds = 0;
 let titleCameraPhase = 0;
+let worldElapsed = 0;
+let focusedSuspectId = null;
+let cameraDirector = null;
+let endingDirector = null;
+let interrogationFillLight = null;
+let performanceScratch = null;
+let hotspotScaleScratch = null;
 const keys = new Set();
-const movement = new THREEPlaceholderVector();
-
-function THREEPlaceholderVector() {
-  this.x = 0;
-  this.y = 0;
-  this.z = 0;
-}
+const movement = { x: 0, y: 0, z: 0 };
 
 function loadState() {
   try {
@@ -127,7 +127,7 @@ function loadState() {
 function saveState() {
   if (!state) return;
   try {
-    if (camera && state.started && !state.ending) {
+    if (camera && state.started && !state.ending && !cameraDirector) {
       state.positions[state.act] = {
         x: Number(camera.position.x.toFixed(3)),
         y: Number(camera.position.y.toFixed(3)),
@@ -181,7 +181,7 @@ async function bootstrap() {
     dom.loading.classList.add('hidden');
     dom.fatal.classList.remove('hidden');
     dom.fatalCopy.textContent =
-      'The bundled Three.js renderer and both pinned CDN fallbacks could not be loaded. Serve the complete folder from a local web server, then reload.';
+      'The renderer could not be initialized. Use the self-contained index.html release, or serve the complete source folder from a local web server and reload.';
   }
 }
 
@@ -211,6 +211,16 @@ function initRenderer() {
   raycaster = new THREE.Raycaster();
   raycaster.far = 4.4;
   clock = new THREE.Clock();
+  const cameraLookObject = new THREE.Object3D();
+  cameraLookObject.isCamera = true;
+  performanceScratch = {
+    v1: new THREE.Vector3(),
+    v2: new THREE.Vector3(),
+    v3: new THREE.Vector3(),
+    q1: new THREE.Quaternion(),
+    lookObject: cameraLookObject
+  };
+  hotspotScaleScratch = new THREE.Vector3(1, 1, 1);
   world = new THREE.Group();
   world.name = 'World';
   scene.add(world);
@@ -241,6 +251,7 @@ function bindGlobalEvents() {
   document.addEventListener('mousemove', onMouseMove);
   document.addEventListener('keydown', onKeyDown);
   document.addEventListener('keyup', (event) => keys.delete(event.code));
+  window.addEventListener('blur', () => keys.clear());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) saveState();
   });
@@ -264,7 +275,15 @@ function onPointerLockChange() {
 function requestMouseLook() {
   if (!state.started || modalOpen || state.ending) return;
   dom.canvas.focus({ preventScroll: true });
-  dom.canvas.requestPointerLock?.();
+  // In-memory Playwright documents are not valid Pointer Lock roots. QA mode
+  // deliberately exercises movement and interactions without requesting it.
+  if (QA_MODE) return;
+  try {
+    const request = dom.canvas.requestPointerLock?.();
+    request?.catch?.(() => onPointerLockChange());
+  } catch {
+    onPointerLockChange();
+  }
 }
 
 function releaseMouseLook() {
@@ -281,6 +300,11 @@ function onMouseMove(event) {
 }
 
 function onKeyDown(event) {
+  if (event.code === 'KeyF' && !event.repeat) {
+    event.preventDefault();
+    toggleFullscreen();
+    return;
+  }
   if (modalOpen) {
     if (event.code === 'Escape' && modalClosable) {
       event.preventDefault();
@@ -306,6 +330,16 @@ function onKeyDown(event) {
   if (event.code === 'KeyC') {
     event.preventDefault();
     openControls();
+  }
+}
+
+async function toggleFullscreen() {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen?.();
+    else await document.documentElement.requestFullscreen?.();
+    onResize();
+  } catch {
+    showToast('<strong>Fullscreen unavailable.</strong> Your browser or document policy blocked the request.', 3200);
   }
 }
 
@@ -362,6 +396,7 @@ function openConfirmNewCase() {
 function beginNewCase() {
   clearSave();
   state = createInitialState();
+  accusationDraft = { suspectId: null, selectedIds: [] };
   state.started = true;
   state.flags.introSeen = true;
   saveState();
@@ -380,7 +415,6 @@ function continueSavedCase() {
   buildAct(state.act || 1);
   updateHUD();
   if (state.ending) {
-    applyEndingScene(state.ending);
     showEnding(state.ending);
   } else {
     showToast(`<strong>Case restored.</strong> ${getObjective(state)}`);
@@ -433,6 +467,10 @@ function openModal({ kicker = 'CASE FILE', title, html = '', className = '', clo
   dom.modalTitle.textContent = title;
   dom.modalBody.innerHTML = html;
   dom.modal.className = `modal ${className}`.trim();
+  ['interrogation-backdrop', 'accusation-backdrop', 'ending-backdrop'].forEach((name) => dom.modalBackdrop.classList.remove(name));
+  if (className.includes('interrogation')) dom.modalBackdrop.classList.add('interrogation-backdrop');
+  if (className.includes('accusation-cinematic')) dom.modalBackdrop.classList.add('accusation-backdrop');
+  if (className.includes('ending-cinematic')) dom.modalBackdrop.classList.add('ending-backdrop');
   dom.modalClose.classList.toggle('hidden', !closable);
   dom.modalBackdrop.classList.remove('hidden');
   dom.modalBackdrop.setAttribute('aria-hidden', 'false');
@@ -451,12 +489,88 @@ function closeModal({ restoreFocus = true } = {}) {
   modalOpen = false;
   modalOnClose = null;
   dom.modalBackdrop.classList.add('hidden');
+  dom.modalBackdrop.classList.remove('interrogation-backdrop', 'accusation-backdrop', 'ending-backdrop');
   dom.modalBackdrop.setAttribute('aria-hidden', 'true');
   dom.modalBody.innerHTML = '';
   dom.modal.className = 'modal';
   if (callback) callback();
   if (restoreFocus && lastFocusedElement?.focus) lastFocusedElement.focus({ preventScroll: true });
   onPointerLockChange();
+}
+
+
+function startCinematicCamera(mode, focusId = null) {
+  const previous = cameraDirector;
+  cameraDirector = {
+    mode,
+    focusId,
+    returnPosition: previous?.returnPosition || camera.position.clone(),
+    returnQuaternion: previous?.returnQuaternion || camera.quaternion.clone(),
+    returnYaw: previous?.returnYaw ?? yaw,
+    returnPitch: previous?.returnPitch ?? pitch
+  };
+}
+
+function stopCinematicCamera({ restore = true } = {}) {
+  if (!cameraDirector) return;
+  if (restore) {
+    camera.position.copy(cameraDirector.returnPosition);
+    camera.quaternion.copy(cameraDirector.returnQuaternion);
+    yaw = cameraDirector.returnYaw;
+    pitch = cameraDirector.returnPitch;
+    camera.rotation.set(pitch, yaw, 0);
+  }
+  cameraDirector = null;
+}
+
+function updateCinematicCamera(delta) {
+  if (!cameraDirector || !performanceScratch) return;
+  const targetPosition = performanceScratch.v2;
+  const lookTarget = performanceScratch.v3;
+  if (cameraDirector.mode === 'dialogue') {
+    const rig = suspectModels.get(cameraDirector.focusId);
+    if (!rig) return;
+    const localShot = performanceScratch.v1.set(
+      rig.profile.shotSide * 1.18,
+      rig.seated ? 2.16 : 2.34,
+      rig.seated ? 2.08 : 2.28
+    );
+    targetPosition.copy(localShot);
+    rig.root.localToWorld(targetPosition);
+    rig.head.getWorldPosition(lookTarget);
+    const shotDx = lookTarget.x - targetPosition.x;
+    const shotDz = lookTarget.z - targetPosition.z;
+    const shotLength = Math.hypot(shotDx, shotDz) || 1;
+    // Aim to the subject's screen-right so the articulated performance remains
+    // visible in the open third of the viewport beside the transcript panel.
+    lookTarget.x -= (shotDz / shotLength) * 1.02;
+    lookTarget.z -= (-shotDx / shotLength) * 1.02;
+    lookTarget.y += 0.04;
+  } else if (cameraDirector.mode === 'accusation') {
+    const rig = suspectModels.get(accusationDraft.suspectId);
+    if (rig) {
+      targetPosition.set(rig.profile.shotSide * 1.55, 2.32, 3.28);
+      rig.root.localToWorld(targetPosition);
+      rig.head.getWorldPosition(lookTarget);
+      const shotDx = lookTarget.x - targetPosition.x;
+      const shotDz = lookTarget.z - targetPosition.z;
+      const shotLength = Math.hypot(shotDx, shotDz) || 1;
+      lookTarget.x -= (shotDz / shotLength) * 2.05;
+      lookTarget.z -= (-shotDx / shotLength) * 2.05;
+      lookTarget.y -= 0.03;
+    } else {
+      targetPosition.set(0, 2.16, 3.72);
+      lookTarget.set(0.7, 1.58, -3.65);
+    }
+  } else {
+    return;
+  }
+  performanceScratch.lookObject.position.copy(targetPosition);
+  performanceScratch.lookObject.lookAt(lookTarget);
+  performanceScratch.q1.copy(performanceScratch.lookObject.quaternion);
+  const alpha = 1 - Math.exp(-delta * (cameraDirector.mode === 'dialogue' ? 4.8 : 3.8));
+  camera.position.lerp(targetPosition, alpha);
+  camera.quaternion.slerp(performanceScratch.q1, alpha);
 }
 
 function announce(text) {
@@ -515,6 +629,11 @@ function applyQuality(mode, { persist = true } = {}) {
     shadowLights.forEach((light) => {
       light.castShadow = settings.shadows;
       if (light.shadow?.mapSize) {
+        const sizeChanged = light.shadow.mapSize.x !== settings.shadowSize || light.shadow.mapSize.y !== settings.shadowSize;
+        if (sizeChanged && light.shadow.map) {
+          light.shadow.map.dispose();
+          light.shadow.map = null;
+        }
         light.shadow.mapSize.set(settings.shadowSize, settings.shadowSize);
         light.shadow.needsUpdate = true;
       }
@@ -668,6 +787,7 @@ function addShadowSpot(color, intensity, position, targetPosition, angle = Math.
   const light = new THREE.SpotLight(color, intensity * 18, distance, angle, 0.5, 1.25);
   light.position.set(position.x, position.y, position.z);
   light.target.position.set(targetPosition.x, targetPosition.y, targetPosition.z);
+  light.userData.baseIntensity = light.intensity;
   light.castShadow = renderer.shadowMap.enabled;
   light.shadow.bias = -0.0008;
   light.shadow.normalBias = 0.02;
@@ -684,6 +804,7 @@ function addPoint(color, intensity, distance, x, y, z) {
   const light = new THREE.PointLight(color, intensity * 16, distance, 2);
   light.position.set(x, y, z);
   light.castShadow = false;
+  light.userData.baseIntensity = light.intensity;
   scene.add(light);
   return light;
 }
@@ -767,9 +888,26 @@ function removeHotspot(id) {
 
 function clearScene() {
   releaseMouseLook();
+  const sharedMaterials = new Set(Object.values(materials));
+  const disposedGeometries = new Set();
+  const disposedMaterials = new Set();
+  const disposedTextures = new Set();
   scene.traverse((object) => {
-    object.geometry?.dispose?.();
-    if (object.isSprite && object.material?.map) object.material.map.dispose?.();
+    if (object.geometry && !disposedGeometries.has(object.geometry)) {
+      disposedGeometries.add(object.geometry);
+      object.geometry.dispose?.();
+    }
+    const objectMaterials = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
+    objectMaterials.forEach((material) => {
+      if (material.map && !disposedTextures.has(material.map)) {
+        disposedTextures.add(material.map);
+        material.map.dispose?.();
+      }
+      if (!sharedMaterials.has(material) && !disposedMaterials.has(material)) {
+        disposedMaterials.add(material);
+        material.dispose?.();
+      }
+    });
   });
   scene.clear();
   world = new THREE.Group();
@@ -782,15 +920,21 @@ function clearScene() {
   animatedSystems = [];
   suspectModels = new Map();
   activeHotspot = null;
+  focusedSuspectId = null;
+  cameraDirector = null;
+  endingDirector = null;
+  interrogationFillLight = null;
   endingSceneGroup = null;
 }
 
 function setSpawn(defaultPosition, defaultYaw = 0, defaultPitch = 0) {
   const saved = state.positions[state.act];
-  const source = saved || defaultPosition;
-  camera.position.set(source.x, source.y ?? 1.65, source.z);
-  yaw = saved?.yaw ?? defaultYaw;
-  pitch = saved?.pitch ?? defaultPitch;
+  const validSaved =
+    saved && [saved.x, saved.y, saved.z, saved.yaw, saved.pitch].every((value) => Number.isFinite(Number(value)));
+  const source = validSaved ? saved : defaultPosition;
+  camera.position.set(Number(source.x), Number(source.y ?? 1.65), Number(source.z));
+  yaw = validSaved ? Number(saved.yaw) : defaultYaw;
+  pitch = validSaved ? Number(saved.pitch) : defaultPitch;
   camera.rotation.set(pitch, yaw, 0);
 }
 
@@ -1225,39 +1369,580 @@ function buildInvestigationRooms() {
   setSpawn({ x: -3.0, y: 1.65, z: 4.6 }, 0.4, -0.03);
 }
 
+const TAU = Math.PI * 2;
+const SUSPECT_PERFORMANCE_PROFILES = {
+  mara: {
+    coat: 0x28414a,
+    trim: 0x9fb6b8,
+    breathRate: 0.92,
+    breathAmount: 0.012,
+    blinkMin: 2.8,
+    blinkRange: 3.8,
+    bodyTurn: 0.28,
+    headTurn: 0.48,
+    fidgetRate: 0.72,
+    shotSide: -1,
+    posture: -0.025
+  },
+  sloane: {
+    coat: 0x4d5555,
+    trim: 0xc3c9c4,
+    breathRate: 0.78,
+    breathAmount: 0.009,
+    blinkMin: 3.8,
+    blinkRange: 4.8,
+    bodyTurn: 0.2,
+    headTurn: 0.42,
+    fidgetRate: 0.48,
+    shotSide: 1,
+    posture: 0.018
+  },
+  cross: {
+    coat: 0x514035,
+    trim: 0xc6a76c,
+    breathRate: 1.04,
+    breathAmount: 0.014,
+    blinkMin: 2.4,
+    blinkRange: 3.5,
+    bodyTurn: 0.32,
+    headTurn: 0.52,
+    fidgetRate: 1.08,
+    shotSide: 1,
+    posture: 0.008
+  }
+};
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function dampValue(current, target, speed, delta) {
+  return THREE.MathUtils.lerp(current, target, 1 - Math.exp(-speed * delta));
+}
+
+function normalizeAngle(value) {
+  return Math.atan2(Math.sin(value), Math.cos(value));
+}
+
+function dampAngle(current, target, speed, delta) {
+  return current + normalizeAngle(target - current) * (1 - Math.exp(-speed * delta));
+}
+
+function setRestRotation(object, x = 0, y = 0, z = 0) {
+  object.rotation.set(x, y, z);
+  object.userData.restRotation = { x, y, z };
+}
+
+function createLimb(parent, length, radius, material, segments = 10) {
+  const pivot = new THREE.Group();
+  parent.add(pivot);
+  const mesh = cylinder(radius * 0.86, radius, length, segments, 0, -length / 2, 0, material, {}, pivot);
+  const end = new THREE.Group();
+  end.position.y = -length;
+  pivot.add(end);
+  return { pivot, mesh, end, length };
+}
+
+function createEye(head, x, skinMaterial) {
+  const m = getMaterials();
+  const eye = new THREE.Group();
+  eye.position.set(x, 0.23, 0.255);
+  head.add(eye);
+  const whiteMaterial = mat(0xd9d5c8, { roughness: 0.58, emissive: 0x21272a, emissiveIntensity: 0.22 });
+  const white = sphere(0.052, 0, 0, 0, whiteMaterial, eye, { castShadow: false, receiveShadow: false });
+  white.scale.set(1.22, 0.7, 0.42);
+  const pupil = sphere(0.026, 0, -0.001, 0.046, m.ink, eye, { castShadow: false, receiveShadow: false });
+  pupil.scale.set(0.76, 0.9, 0.45);
+  const lid = box(0.13, 0.012, 0.018, 0, 0.046, 0.048, skinMaterial, {}, eye, {
+    castShadow: false,
+    receiveShadow: false
+  });
+  return { eye, pupil, lid };
+}
+
 function createSuspectModel(suspectId, x, z, rotationY = 0, { seated = true } = {}) {
   const m = getMaterials();
-  const group = new THREE.Group();
-  group.position.set(x, 0, z);
-  group.rotation.y = rotationY;
-  group.userData.suspectId = suspectId;
-  world.add(group);
+  const profile = SUSPECT_PERFORMANCE_PROFILES[suspectId];
+  const root = new THREE.Group();
+  root.position.set(x, 0, z);
+  root.rotation.y = rotationY;
+  root.userData.suspectId = suspectId;
+  world.add(root);
 
-  const coatMaterial =
-    suspectId === 'mara'
-      ? mat(0x28414a, { roughness: 0.9 })
-      : suspectId === 'sloane'
-        ? mat(0x4d5555, { roughness: 0.92 })
-        : mat(0x514035, { roughness: 0.9 });
-  const bodyY = seated ? 1.05 : 1.45;
-  cylinder(0.38, 0.48, 1.2, 18, 0, bodyY, 0, coatMaterial, {}, group);
-  sphere(0.29, 0, bodyY + 0.82, 0, m.skin, group);
-  const hair = sphere(0.3, 0, bodyY + 0.94, 0.01, suspectId === 'sloane' ? m.steel : m.ink, group);
-  hair.scale.set(1.0, 0.55, 0.92);
-  if (seated) {
-    box(0.22, 0.22, 0.95, -0.28, 0.52, 0.38, coatMaterial, { x: Math.PI / 2.9 }, group);
-    box(0.22, 0.22, 0.95, 0.28, 0.52, 0.38, coatMaterial, { x: Math.PI / 2.9 }, group);
-    box(0.86, 0.13, 0.78, 0, 0.64, 0.32, m.woodDark, {}, group);
-    box(0.86, 0.92, 0.13, 0, 1.1, 0.68, m.woodDark, {}, group);
-    [-0.34, 0.34].forEach((sx) => {
-      [-0.02, 0.63].forEach((sz) => box(0.1, 0.64, 0.1, sx, 0.32, sz, m.woodDark, {}, group));
+  const performance = new THREE.Group();
+  root.add(performance);
+  const coatMaterial = mat(profile.coat, { roughness: 0.9 });
+  const trimMaterial = mat(profile.trim, { roughness: 0.62, metalness: suspectId === 'cross' ? 0.18 : 0.04 });
+  const shirtMaterial = suspectId === 'mara' ? mat(0x172b31, { roughness: 0.9 }) : mat(0xd0cab8, { roughness: 0.9 });
+
+  const pelvis = new THREE.Group();
+  pelvis.position.y = seated ? 0.83 : 0.98;
+  performance.add(pelvis);
+  cylinder(0.31, 0.37, 0.34, 12, 0, 0, 0, coatMaterial, {}, pelvis);
+
+  const spine = new THREE.Group();
+  spine.position.y = 0.19;
+  pelvis.add(spine);
+  setRestRotation(spine, profile.posture, 0, 0);
+
+  const chest = new THREE.Group();
+  chest.position.y = 0.16;
+  spine.add(chest);
+  cylinder(0.32, 0.4, 0.74, 14, 0, 0.28, 0, coatMaterial, {}, chest);
+  box(0.19, 0.42, 0.025, 0, 0.3, 0.37, shirtMaterial, {}, chest, { castShadow: false });
+  const leftLapel = box(0.12, 0.44, 0.035, -0.13, 0.34, 0.39, trimMaterial, { z: -0.28 }, chest, { castShadow: false });
+  const rightLapel = box(0.12, 0.44, 0.035, 0.13, 0.34, 0.39, trimMaterial, { z: 0.28 }, chest, { castShadow: false });
+  leftLapel.scale.y = rightLapel.scale.y = 0.82;
+
+  const neck = new THREE.Group();
+  neck.position.set(0, 0.67, 0);
+  chest.add(neck);
+  cylinder(0.105, 0.115, 0.2, 10, 0, 0.06, 0, m.skin, {}, neck);
+
+  const head = new THREE.Group();
+  head.position.y = 0.14;
+  neck.add(head);
+  sphere(0.29, 0, 0.18, 0, m.skin, head);
+  const jaw = sphere(0.245, 0, 0.08, 0.035, m.skin, head);
+  jaw.scale.set(0.9, 0.72, 0.92);
+
+  const hairMaterial = suspectId === 'sloane' ? m.steel : m.ink;
+  const hair = sphere(0.302, 0, 0.36, -0.015, hairMaterial, head);
+  hair.scale.set(1.02, suspectId === 'sloane' ? 0.42 : 0.54, 0.94);
+  if (suspectId === 'mara') {
+    const sideA = sphere(0.13, -0.22, 0.2, -0.035, hairMaterial, head);
+    const sideB = sphere(0.13, 0.22, 0.2, -0.035, hairMaterial, head);
+    sideA.scale.set(0.62, 1.45, 0.62);
+    sideB.scale.copy(sideA.scale);
+  } else if (suspectId === 'sloane') {
+    const sideA = sphere(0.09, -0.225, 0.2, -0.02, hairMaterial, head);
+    const sideB = sphere(0.09, 0.225, 0.2, -0.02, hairMaterial, head);
+    sideA.scale.set(0.6, 1.25, 0.7);
+    sideB.scale.copy(sideA.scale);
+  }
+
+  const leftEye = createEye(head, -0.105, m.skin);
+  const rightEye = createEye(head, 0.105, m.skin);
+  const nose = sphere(0.052, 0, 0.135, 0.276, m.skin, head, { castShadow: false });
+  nose.scale.set(0.62, 0.9, 1.2);
+  const mouth = box(0.14, 0.018, 0.018, 0, 0.055, 0.285, m.ink, {}, head, {
+    castShadow: false,
+    receiveShadow: false
+  });
+  const leftBrow = box(0.105, 0.018, 0.018, -0.105, 0.305, 0.277, hairMaterial, { z: -0.08 }, head, {
+    castShadow: false,
+    receiveShadow: false
+  });
+  const rightBrow = box(0.105, 0.018, 0.018, 0.105, 0.305, 0.277, hairMaterial, { z: 0.08 }, head, {
+    castShadow: false,
+    receiveShadow: false
+  });
+
+  if (suspectId === 'sloane') {
+    const lensMaterial = mat(0x7e9da2, { roughness: 0.2, metalness: 0.35, transparent: true, opacity: 0.54 });
+    [-0.105, 0.105].forEach((ex) => {
+      const lens = addMesh(new THREE.TorusGeometry(0.082, 0.012, 6, 16), lensMaterial, { x: ex, y: 0.225, z: 0.302 }, {}, head, {
+        castShadow: false,
+        receiveShadow: false
+      });
+      lens.scale.y = 0.82;
+    });
+    box(0.09, 0.012, 0.012, 0, 0.225, 0.302, lensMaterial, {}, head, { castShadow: false });
+    box(0.055, 0.31, 0.025, 0, 0.22, 0.395, mat(0x26363a, { roughness: 0.8 }), { z: 0.02 }, chest, {
+      castShadow: false
+    });
+  } else if (suspectId === 'cross') {
+    box(0.105, 0.026, 0.018, -0.055, 0.095, 0.292, hairMaterial, { z: -0.16 }, head, { castShadow: false });
+    box(0.105, 0.026, 0.018, 0.055, 0.095, 0.292, hairMaterial, { z: 0.16 }, head, { castShadow: false });
+    addMesh(new THREE.TorusGeometry(0.18, 0.011, 5, 20, Math.PI), m.brass, { x: 0.03, y: 0.25, z: 0.41 }, { z: Math.PI / 2 }, chest, {
+      castShadow: false,
+      receiveShadow: false
     });
   } else {
-    box(0.26, 1.25, 0.3, -0.2, 0.63, 0, m.ink, {}, group);
-    box(0.26, 1.25, 0.3, 0.2, 0.63, 0, m.ink, {}, group);
+    sphere(0.047, -0.19, 0.42, 0.407, m.brass, chest, { castShadow: false });
   }
-  suspectModels.set(suspectId, group);
-  return group;
+
+  const leftUpper = createLimb(chest, 0.52, 0.105, coatMaterial);
+  leftUpper.pivot.position.set(-0.39, 0.55, 0);
+  const leftFore = createLimb(leftUpper.end, 0.47, 0.088, coatMaterial);
+  const leftHand = sphere(0.105, 0, -0.49, 0, m.skin, leftFore.pivot);
+
+  const rightUpper = createLimb(chest, 0.52, 0.105, coatMaterial);
+  rightUpper.pivot.position.set(0.39, 0.55, 0);
+  const rightFore = createLimb(rightUpper.end, 0.47, 0.088, coatMaterial);
+  const rightHand = sphere(0.105, 0, -0.49, 0, m.skin, rightFore.pivot);
+
+  if (seated) {
+    setRestRotation(leftUpper.pivot, -0.16, 0, -0.12);
+    setRestRotation(rightUpper.pivot, -0.16, 0, 0.12);
+    setRestRotation(leftFore.pivot, -1.08, suspectId === 'mara' ? -0.16 : 0, suspectId === 'mara' ? 0.2 : 0);
+    setRestRotation(rightFore.pivot, -1.08, suspectId === 'mara' ? 0.16 : 0, suspectId === 'mara' ? -0.2 : 0);
+  } else {
+    setRestRotation(leftUpper.pivot, -0.04, 0, -0.07);
+    setRestRotation(rightUpper.pivot, -0.04, 0, 0.07);
+    setRestRotation(leftFore.pivot, -0.08, 0, 0);
+    setRestRotation(rightFore.pivot, -0.08, 0, 0);
+  }
+
+  const legs = [];
+  for (const side of [-1, 1]) {
+    const upper = createLimb(pelvis, seated ? 0.67 : 0.84, 0.12, m.ink, 10);
+    upper.pivot.position.set(side * 0.205, -0.08, 0);
+    const lower = createLimb(upper.end, seated ? 0.64 : 0.82, 0.105, m.ink, 10);
+    if (seated) {
+      setRestRotation(upper.pivot, -1.18, 0, side * 0.045);
+      setRestRotation(lower.pivot, 1.13, 0, 0);
+    } else {
+      setRestRotation(upper.pivot, 0, 0, side * 0.02);
+      setRestRotation(lower.pivot, 0, 0, 0);
+    }
+    box(0.2, 0.11, 0.39, 0, -lower.length - 0.03, 0.11, m.ink, {}, lower.pivot);
+    legs.push({ upper, lower });
+  }
+
+  if (seated) {
+    box(0.9, 0.14, 0.82, 0, 0.65, 0.32, m.woodDark, {}, root);
+    box(0.9, 0.96, 0.14, 0, 1.12, 0.71, m.woodDark, {}, root);
+    [-0.36, 0.36].forEach((sx) => {
+      [-0.02, 0.67].forEach((sz) => box(0.1, 0.66, 0.1, sx, 0.33, sz, m.woodDark, {}, root));
+    });
+  }
+
+  const basePosition = root.position.clone();
+  const rig = {
+    id: suspectId,
+    root,
+    performance,
+    pelvis,
+    spine,
+    chest,
+    neck,
+    head,
+    eyes: [leftEye, rightEye],
+    mouth,
+    brows: [leftBrow, rightBrow],
+    arms: {
+      leftUpper: leftUpper.pivot,
+      leftFore: leftFore.pivot,
+      rightUpper: rightUpper.pivot,
+      rightFore: rightFore.pivot,
+      leftHand,
+      rightHand
+    },
+    legs,
+    profile,
+    seated,
+    basePosition,
+    baseRotation: rotationY,
+    nextBlink: profile.blinkMin + Math.random() * profile.blinkRange,
+    blinkPhase: 0,
+    nextGlance: 2 + Math.random() * 3,
+    glanceYaw: 0,
+    glanceTimer: 0,
+    reaction: null,
+    speakingUntil: 0,
+    stress: 0,
+    focusWeight: 0,
+    hoverWeight: 0,
+    keyLight: null,
+    label: null,
+    hitMeshes: []
+  };
+
+  root.traverse((object) => {
+    if (!object.isMesh) return;
+    object.userData.suspectId = suspectId;
+    rig.hitMeshes.push(object);
+  });
+
+  registerCollider(x, z, seated ? 1.25 : 0.85, seated ? 1.3 : 0.8);
+  suspectModels.set(suspectId, rig);
+  animatedSystems.push({ type: 'suspect', rig });
+  return rig;
+}
+
+function bindHotspotToSuspect(hotspot, rig) {
+  if (!hotspot || !rig) return;
+  // The body itself is the interaction target; hiding the generic billboard
+  // prevents a gamey marker from masking facial performance.
+  hotspot.group.visible = false;
+  rig.hitMeshes.forEach((mesh) => {
+    mesh.userData.hotspot = hotspot;
+    if (!interactableMeshes.includes(mesh)) interactableMeshes.push(mesh);
+  });
+}
+
+function attachSuspectLabel(rig, text, y, options = {}) {
+  const label = makeTextSprite(text, options);
+  label.position.set(0, y, 0);
+  rig.root.add(label);
+  rig.label = label;
+  return label;
+}
+
+function suspectStress(rig) {
+  const dialogueState = state.dialogue?.[rig.id] || { asked: [], presented: [] };
+  const culpritPressure = state.variant === rig.id ? 0.08 : 0;
+  const contradiction = state.contradictions?.includes(rig.id) ? 0.48 : 0;
+  const confrontation = state.confrontationTone && state.variant === rig.id ? 0.18 : 0;
+  return clamp(
+    culpritPressure + contradiction + confrontation + dialogueState.asked.length * 0.035 + dialogueState.presented.length * 0.045,
+    0,
+    1
+  );
+}
+
+function reactionEnvelope(reaction) {
+  if (!reaction) return { progress: 1, envelope: 0 };
+  const progress = clamp((worldElapsed - reaction.startedAt) / reaction.duration, 0, 1);
+  const attack = Math.min(1, progress / 0.18);
+  const release = Math.min(1, (1 - progress) / 0.56);
+  return { progress, envelope: Math.sin(Math.min(1, attack) * Math.PI * 0.5) * Math.sin(Math.min(1, release) * Math.PI * 0.5) };
+}
+
+function triggerSuspectReaction(suspectId, type, intensity = 1, { speaking = true } = {}) {
+  const rig = suspectModels.get(suspectId);
+  if (!rig) return;
+  const durations = {
+    answer: 1.35,
+    guarded: 1.8,
+    defensive: 2.0,
+    anger: 2.1,
+    contradiction: 2.7,
+    resolved: 1.9,
+    relief: 1.8,
+    slip: 2.35,
+    break: 2.8,
+    accused: 2.4,
+    consider: 1.35
+  };
+  rig.reaction = {
+    type,
+    intensity: clamp(intensity, 0.2, 1.4),
+    startedAt: worldElapsed,
+    duration: durations[type] || 1.6
+  };
+  if (speaking) rig.speakingUntil = worldElapsed + Math.min(4.2, Math.max(1.3, rig.reaction.duration + 0.55));
+  if (type === 'contradiction' || type === 'break' || type === 'accused') {
+    suspectModels.forEach((other) => {
+      if (other.id !== suspectId) {
+        other.glanceYaw = normalizeAngle(Math.atan2(rig.root.position.x - other.root.position.x, rig.root.position.z - other.root.position.z) - other.root.rotation.y);
+        other.glanceTimer = 1.8;
+      }
+    });
+  }
+}
+
+function behavioralRead(suspectId, cue = 'neutral', detail = '') {
+  const reads = {
+    mara: {
+      neutral: 'Mara keeps her shoulders squared, but her attention repeatedly returns to the rain-dark service door.',
+      timeline: 'Her answer is immediate. Her eyes reach the service door a fraction before the words do.',
+      motive: 'She presses one thumb into the opposite palm and holds eye contact through the accusation.',
+      conservatory: 'The denial tightens her posture; the narrower the question, the less still her hands become.',
+      others: 'She looks toward the other pools of light without turning her chair.',
+      contradiction: 'Her breath catches. She looks down once, then meets your gaze with the composure of someone choosing what to admit.',
+      resolved: 'The tension leaves her shoulders in a controlled exhale, not relief so much as vindication.',
+      defensive: 'She folds inward by a few centimetres, guarding the space between the evidence and herself.',
+      generic: 'She reads the item carefully and gives you no involuntary answer.'
+    },
+    sloane: {
+      neutral: 'Sloane sits with clinical stillness, blinking less often whenever the forensic file is mentioned.',
+      timeline: 'He answers like dictation, each clause measured to the same length.',
+      findings: 'His gaze fixes on the report before you finish naming it; one finger rises toward his spectacles, then stops.',
+      trial: 'He adjusts a cuff that is already straight and recovers his professional cadence.',
+      others: 'He watches your face rather than the suspects he is describing.',
+      contradiction: 'The mask fails at the eyes first. His pupils break toward the medical corridor; the rest of him remains almost perfectly still.',
+      resolved: 'His shoulders settle and the physician’s distance returns.',
+      defensive: 'He leans back by degrees, turning the exchange into a consultation he believes he can control.',
+      anger: 'His jaw fixes while his voice remains low—the anger is disciplined, not absent.',
+      generic: 'He studies the chain as though grading someone else’s work.'
+    },
+    cross: {
+      neutral: 'Cross’s right hand keeps a private rhythm against his knee: four beats, a pause, then four again.',
+      timeline: 'The tapping stops exactly when he reaches 9:07.',
+      clock: 'He leans forward despite himself, attention narrowing to the mechanism rather than the accusation.',
+      accounts: 'His mouth hardens before the ledger is fully opened.',
+      others: 'He glances toward the Meridian as though checking a witness only he can hear.',
+      contradiction: 'The rhythm vanishes. He turns toward the clock before he turns back to you.',
+      resolved: 'His fingers resume their measured beat, slower than before.',
+      defensive: 'He angles one shoulder away and makes the evidence argue across his body.',
+      anger: 'He comes forward over the chair arms, the first movement that is not timed.',
+      generic: 'He weighs the item in silence, thumb moving over an imaginary winding key.'
+    }
+  };
+  const key = reads[suspectId]?.[cue] ? cue : 'generic';
+  return `${reads[suspectId]?.[key] || ''}${detail ? ` ${detail}` : ''}`.trim();
+}
+
+function updateSuspectPerformance(rig, delta) {
+  const reduced = Boolean(state.settings.reduceMotion);
+  rig.stress = dampValue(rig.stress, suspectStress(rig), 2.4, delta);
+  const isDialogueFocus = activeDialogue?.suspectId === rig.id;
+  const isAccusedFocus = cameraDirector?.mode === 'accusation' && accusationDraft.suspectId === rig.id;
+  const isHovered = focusedSuspectId === rig.id;
+  const distance = camera.position.distanceTo(rig.root.position);
+  const nearPlayer = distance < 5.8 && state.act >= 3;
+  const targetFocus = isDialogueFocus ? 1 : isAccusedFocus ? 0.92 : isHovered ? 0.76 : nearPlayer ? 0.32 : 0;
+  rig.focusWeight = dampValue(rig.focusWeight, targetFocus, isDialogueFocus ? 6.5 : 3.4, delta);
+
+  if (!reduced) {
+    rig.nextBlink -= delta;
+    if (rig.nextBlink <= 0 && rig.blinkPhase <= 0) {
+      rig.blinkPhase = 0.15;
+      rig.nextBlink = rig.profile.blinkMin + Math.random() * rig.profile.blinkRange * (1 - rig.stress * 0.22);
+    }
+    if (rig.blinkPhase > 0) rig.blinkPhase = Math.max(0, rig.blinkPhase - delta);
+    rig.nextGlance -= delta;
+    if (rig.nextGlance <= 0 && rig.glanceTimer <= 0 && !isDialogueFocus) {
+      rig.glanceYaw = (Math.random() - 0.5) * (0.3 + rig.stress * 0.38);
+      rig.glanceTimer = 0.65 + Math.random() * 0.75;
+      rig.nextGlance = 2.8 + Math.random() * (4.5 - rig.stress * 1.8);
+    }
+  } else {
+    rig.blinkPhase = 0;
+    rig.glanceTimer = 0;
+  }
+  if (rig.glanceTimer > 0) rig.glanceTimer -= delta;
+
+  let targetX = camera.position.x;
+  let targetY = camera.position.y;
+  let targetZ = camera.position.z;
+  if (rig.glanceTimer > 0 && !isDialogueFocus && !isAccusedFocus) {
+    targetX = rig.root.position.x + Math.sin(rig.root.rotation.y + rig.glanceYaw) * 4;
+    targetZ = rig.root.position.z + Math.cos(rig.root.rotation.y + rig.glanceYaw) * 4;
+    targetY = rig.seated ? 1.9 : 2.05;
+  }
+
+  const desiredWorldYaw = Math.atan2(targetX - rig.root.position.x, targetZ - rig.root.position.z);
+  const maxBodyTurn = rig.profile.bodyTurn * (0.35 + rig.focusWeight * 0.9);
+  let bodyOffset = clamp(normalizeAngle(desiredWorldYaw - rig.baseRotation), -maxBodyTurn, maxBodyTurn);
+  if (state.ending) bodyOffset = 0;
+  if (!state.ending) rig.root.rotation.y = dampAngle(rig.root.rotation.y, rig.baseRotation + bodyOffset, 3.4 + rig.focusWeight * 3.2, delta);
+
+  const headWorld = performanceScratch.v1;
+  rig.head.getWorldPosition(headWorld);
+  const horizontal = Math.hypot(targetX - headWorld.x, targetZ - headWorld.z) || 1;
+  const desiredHeadYaw = clamp(normalizeAngle(desiredWorldYaw - rig.root.rotation.y), -rig.profile.headTurn, rig.profile.headTurn);
+  const desiredHeadPitch = clamp(-Math.atan2(targetY - headWorld.y, horizontal), -0.22, 0.24);
+
+  const reaction = rig.reaction;
+  const { progress, envelope } = reactionEnvelope(reaction);
+  if (reaction && progress >= 1) rig.reaction = null;
+  const reactionStrength = envelope * (reaction?.intensity || 0);
+  let lean = 0;
+  let recoil = 0;
+  let headYawAdd = 0;
+  let headPitchAdd = 0;
+  let browAdd = 0;
+  let armGuard = 0;
+  let shoulderLift = 0;
+  if (reactionStrength > 0) {
+    if (reaction.type === 'contradiction') {
+      recoil = -0.09 * reactionStrength;
+      lean = -0.08 * reactionStrength;
+      headYawAdd = (rig.id === 'mara' ? -1 : 1) * 0.18 * reactionStrength;
+      browAdd = 0.055 * reactionStrength;
+      shoulderLift = 0.05 * reactionStrength;
+    } else if (reaction.type === 'break') {
+      recoil = -0.13 * reactionStrength;
+      lean = -0.12 * reactionStrength;
+      headPitchAdd = 0.14 * reactionStrength;
+      armGuard = 0.28 * reactionStrength;
+      shoulderLift = 0.07 * reactionStrength;
+    } else if (reaction.type === 'slip') {
+      headYawAdd = (rig.id === 'cross' ? -1 : 1) * 0.28 * reactionStrength;
+      headPitchAdd = 0.08 * reactionStrength;
+      lean = -0.035 * reactionStrength;
+    } else if (reaction.type === 'anger') {
+      lean = 0.12 * reactionStrength;
+      recoil = 0.06 * reactionStrength;
+      headPitchAdd = 0.08 * reactionStrength;
+      browAdd = -0.035 * reactionStrength;
+    } else if (reaction.type === 'defensive' || reaction.type === 'guarded') {
+      lean = -0.065 * reactionStrength;
+      armGuard = 0.18 * reactionStrength;
+      shoulderLift = 0.03 * reactionStrength;
+    } else if (reaction.type === 'resolved' || reaction.type === 'relief') {
+      lean = 0.035 * reactionStrength;
+      shoulderLift = -0.045 * reactionStrength;
+      headPitchAdd = -0.035 * reactionStrength;
+    } else if (reaction.type === 'accused') {
+      recoil = -0.1 * reactionStrength;
+      lean = rig.id === state.variant ? -0.08 * reactionStrength : 0.045 * reactionStrength;
+      headYawAdd = (rig.id === 'mara' ? -1 : 1) * 0.22 * reactionStrength;
+      shoulderLift = 0.06 * reactionStrength;
+    } else if (reaction.type === 'consider') {
+      headPitchAdd = 0.055 * reactionStrength;
+      headYawAdd = Math.sin(progress * Math.PI) * 0.04;
+    } else {
+      lean = 0.025 * reactionStrength;
+      headPitchAdd = Math.sin(progress * Math.PI * 2) * 0.022 * reactionStrength;
+    }
+  }
+
+  const breathRate = rig.profile.breathRate * (1 + rig.stress * 0.42);
+  const breath = reduced ? 0 : Math.sin(worldElapsed * breathRate * TAU + rig.id.length) * rig.profile.breathAmount * (1 + rig.stress * 0.5);
+  rig.chest.scale.set(1 + breath * 0.35, 1 + breath * 0.72, 1 + breath);
+  rig.performance.position.z = dampValue(rig.performance.position.z, recoil, 8, delta);
+  rig.spine.rotation.x = dampValue(rig.spine.rotation.x, rig.profile.posture + lean, 6.5, delta);
+  rig.chest.position.y = 0.16 + shoulderLift;
+
+  const idleHead = reduced ? 0 : Math.sin(worldElapsed * 0.42 + rig.id.length * 1.7) * 0.018 * (1 - rig.focusWeight * 0.5);
+  rig.head.rotation.y = dampAngle(rig.head.rotation.y, desiredHeadYaw * rig.focusWeight + headYawAdd + idleHead, 7.2, delta);
+  rig.head.rotation.x = dampValue(rig.head.rotation.x, desiredHeadPitch * rig.focusWeight + headPitchAdd, 7.2, delta);
+  rig.head.rotation.z = dampValue(rig.head.rotation.z, idleHead * 0.55, 4.2, delta);
+
+  const blink = rig.blinkPhase > 0 ? Math.sin((rig.blinkPhase / 0.15) * Math.PI) : 0;
+  const eyeScaleY = Math.max(0.08, 1 - blink * 0.95 + (reaction?.type === 'contradiction' ? reactionStrength * 0.16 : 0));
+  const pupilX = clamp(desiredHeadYaw / Math.max(0.1, rig.profile.headTurn), -1, 1) * 0.018 * rig.focusWeight;
+  const pupilY = clamp(-desiredHeadPitch / 0.24, -1, 1) * 0.01 * rig.focusWeight;
+  rig.eyes.forEach(({ eye, pupil, lid }) => {
+    eye.scale.y = eyeScaleY;
+    pupil.position.x = dampValue(pupil.position.x, pupilX, 11, delta);
+    pupil.position.y = dampValue(pupil.position.y, pupilY, 11, delta);
+    lid.position.y = 0.046 - blink * 0.035;
+  });
+  rig.brows[0].position.y = 0.305 + browAdd;
+  rig.brows[1].position.y = 0.305 + browAdd;
+
+  const speaking = rig.speakingUntil > worldElapsed && !reduced;
+  const speechOpen = speaking ? Math.abs(Math.sin(worldElapsed * 10.5 + rig.id.length)) : 0;
+  rig.mouth.scale.y = dampValue(rig.mouth.scale.y, 1 + speechOpen * 2.4, 14, delta);
+  if (speaking) rig.head.rotation.x += Math.sin(worldElapsed * 4.8) * 0.007;
+
+  const leftUpperRest = rig.arms.leftUpper.userData.restRotation;
+  const rightUpperRest = rig.arms.rightUpper.userData.restRotation;
+  const leftForeRest = rig.arms.leftFore.userData.restRotation;
+  const rightForeRest = rig.arms.rightFore.userData.restRotation;
+  const fidgetPulse = reduced
+    ? 0
+    : Math.pow(Math.max(0, Math.sin(worldElapsed * rig.profile.fidgetRate + rig.id.length * 2.3)), 8) * (0.15 + rig.stress * 0.7);
+
+  rig.arms.leftUpper.rotation.x = dampValue(rig.arms.leftUpper.rotation.x, leftUpperRest.x - armGuard * 0.12, 7, delta);
+  rig.arms.rightUpper.rotation.x = dampValue(rig.arms.rightUpper.rotation.x, rightUpperRest.x - armGuard * 0.12, 7, delta);
+  rig.arms.leftUpper.rotation.z = dampValue(rig.arms.leftUpper.rotation.z, leftUpperRest.z + armGuard * 0.16, 7, delta);
+  rig.arms.rightUpper.rotation.z = dampValue(rig.arms.rightUpper.rotation.z, rightUpperRest.z - armGuard * 0.16, 7, delta);
+
+  let leftFidget = 0;
+  let rightFidget = 0;
+  if (rig.id === 'mara') leftFidget = -0.12 * fidgetPulse;
+  if (rig.id === 'sloane') rightFidget = -0.2 * fidgetPulse;
+  if (rig.id === 'cross') rightFidget = 0.17 * Math.sin(worldElapsed * 7.5) * fidgetPulse;
+  rig.arms.leftFore.rotation.x = dampValue(rig.arms.leftFore.rotation.x, leftForeRest.x + leftFidget - armGuard * 0.45, 8, delta);
+  rig.arms.rightFore.rotation.x = dampValue(rig.arms.rightFore.rotation.x, rightForeRest.x + rightFidget - armGuard * 0.45, 8, delta);
+  rig.arms.leftFore.rotation.z = dampValue(rig.arms.leftFore.rotation.z, leftForeRest.z + armGuard * 0.16, 8, delta);
+  rig.arms.rightFore.rotation.z = dampValue(rig.arms.rightFore.rotation.z, rightForeRest.z - armGuard * 0.16, 8, delta);
+
+  if (rig.keyLight) {
+    const baseIntensity = rig.keyLight.userData.baseIntensity || rig.keyLight.intensity;
+    const targetIntensity = baseIntensity * (activeDialogue ? (isDialogueFocus ? 1.24 : 0.64) : isAccusedFocus ? 1.32 : 1);
+    rig.keyLight.intensity = dampValue(rig.keyLight.intensity, targetIntensity, 3.4, delta);
+  }
+  if (rig.label?.material) {
+    const targetOpacity = activeDialogue ? (isDialogueFocus ? 0.22 : 0.08) : 1;
+    rig.label.material.opacity = dampValue(rig.label.material.opacity, targetOpacity, 5, delta);
+  }
 }
 
 function buildDrawingRoom() {
@@ -1274,12 +1959,12 @@ function buildDrawingRoom() {
   addLabel('STATEMENTS UNDER OATH', 0, 4.32, -5.56, { width: 4.2, height: 0.52, fontSize: 34 });
 
   // Three isolated pools of light and chairs angled away from each other.
-  createSuspectModel('mara', -4.1, -0.9, 0.28, { seated: true });
-  createSuspectModel('sloane', 0, -2.05, 0, { seated: true });
-  createSuspectModel('cross', 4.1, -0.9, -0.28, { seated: true });
-  addLabel('MARA VALE', -4.1, 3.12, -0.9, { width: 2.5, height: 0.48, fontSize: 34 });
-  addLabel('DR. SLOANE', 0, 3.12, -2.05, { width: 2.5, height: 0.48, fontSize: 34 });
-  addLabel('JULIAN CROSS', 4.1, 3.12, -0.9, { width: 2.7, height: 0.48, fontSize: 34 });
+  const maraRig = createSuspectModel('mara', -4.1, -0.9, 0.28, { seated: true });
+  const sloaneRig = createSuspectModel('sloane', 0, -2.05, 0, { seated: true });
+  const crossRig = createSuspectModel('cross', 4.1, -0.9, -0.28, { seated: true });
+  attachSuspectLabel(maraRig, 'MARA VALE', 3.12, { width: 2.5, height: 0.48, fontSize: 34 });
+  attachSuspectLabel(sloaneRig, 'DR. SLOANE', 3.12, { width: 2.5, height: 0.48, fontSize: 34 });
+  attachSuspectLabel(crossRig, 'JULIAN CROSS', 3.12, { width: 2.7, height: 0.48, fontSize: 34 });
 
   // Empty portrait frame and extinguished fourth chair represent the victim.
   box(2.5, 3.2, 0.18, -6.45, 2.65, -5.42, m.brassDark, {}, world);
@@ -1296,15 +1981,20 @@ function buildDrawingRoom() {
   box(0.85, 0.12, 0.65, 0, 0.08, 0, m.woodDark, {}, lectern);
   registerCollider(0, 3.05, 1.7, 1.0);
 
-  addShadowSpot(0xd9a85e, 3.8, { x: -4.1, y: 4.65, z: -0.6 }, { x: -4.1, y: 1.1, z: -0.9 }, Math.PI / 7, 10);
-  addShadowSpot(0x90b8be, 3.3, { x: 0, y: 4.65, z: -1.8 }, { x: 0, y: 1.1, z: -2.05 }, Math.PI / 7, 10);
-  addShadowSpot(0xc8925d, 3.8, { x: 4.1, y: 4.65, z: -0.6 }, { x: 4.1, y: 1.1, z: -0.9 }, Math.PI / 7, 10);
+  maraRig.keyLight = addShadowSpot(0xd9a85e, 3.8, { x: -4.1, y: 4.65, z: -0.6 }, { x: -4.1, y: 1.1, z: -0.9 }, Math.PI / 7, 10);
+  sloaneRig.keyLight = addShadowSpot(0x90b8be, 3.3, { x: 0, y: 4.65, z: -1.8 }, { x: 0, y: 1.1, z: -2.05 }, Math.PI / 7, 10);
+  crossRig.keyLight = addShadowSpot(0xc8925d, 3.8, { x: 4.1, y: 4.65, z: -0.6 }, { x: 4.1, y: 1.1, z: -0.9 }, Math.PI / 7, 10);
   addPoint(0x6b9aa4, 0.8, 8, 0, 3.0, 4.8);
   addPoint(0xd6b779, 0.55, 10, 0, 2.35, 4.7);
+  interrogationFillLight = addPoint(0x9bc6cf, 0.16, 5.5, 0, 2.0, 0);
+  interrogationFillLight.userData.baseIntensity = interrogationFillLight.intensity;
 
-  addHotspot({ id: 'suspect_mara', label: 'Question Mara Vale', x: -4.1, y: 2.1, z: -0.65, action: () => openDialogue('mara'), persistent: true, range: 4.0 });
-  addHotspot({ id: 'suspect_sloane', label: 'Question Dr. Adrian Sloane', x: 0, y: 2.1, z: -1.8, action: () => openDialogue('sloane'), persistent: true, range: 4.0 });
-  addHotspot({ id: 'suspect_cross', label: 'Question Julian Cross', x: 4.1, y: 2.1, z: -0.65, action: () => openDialogue('cross'), persistent: true, range: 4.0 });
+  const maraHotspot = addHotspot({ id: 'suspect_mara', label: 'Question Mara Vale', x: -4.1, y: 2.1, z: -0.65, action: () => openDialogue('mara'), persistent: true, range: 4.0 });
+  const sloaneHotspot = addHotspot({ id: 'suspect_sloane', label: 'Question Dr. Adrian Sloane', x: 0, y: 2.1, z: -1.8, action: () => openDialogue('sloane'), persistent: true, range: 4.0 });
+  const crossHotspot = addHotspot({ id: 'suspect_cross', label: 'Question Julian Cross', x: 4.1, y: 2.1, z: -0.65, action: () => openDialogue('cross'), persistent: true, range: 4.0 });
+  bindHotspotToSuspect(maraHotspot, maraRig);
+  bindHotspotToSuspect(sloaneHotspot, sloaneRig);
+  bindHotspotToSuspect(crossHotspot, crossRig);
   addHotspot({ id: 'accusation_lectern', label: 'Proceed to accusation', x: 0, y: 1.65, z: 2.72, action: tryAdvanceToAccusation, persistent: true, range: 3.5 });
 
   setSpawn({ x: -1.15, y: 1.65, z: 5.05 }, -0.18, -0.02);
@@ -1332,12 +2022,12 @@ function buildMeridianHall() {
     cylinder(0.18, 0.24, 4.55, 16, x, 2.28, z, i % 2 ? m.brassDark : m.steel, {}, world);
   }
 
-  createSuspectModel('mara', -3.7, -3.55, 0, { seated: false });
-  createSuspectModel('sloane', 0, -4.25, 0, { seated: false });
-  createSuspectModel('cross', 3.7, -3.55, 0, { seated: false });
-  addLabel('MARA', -3.7, 3.45, -3.55, { width: 1.7, height: 0.42, fontSize: 34 });
-  addLabel('SLOANE', 0, 3.45, -4.25, { width: 1.8, height: 0.42, fontSize: 34 });
-  addLabel('CROSS', 3.7, 3.45, -3.55, { width: 1.7, height: 0.42, fontSize: 34 });
+  const maraRig = createSuspectModel('mara', -3.7, -3.55, 0, { seated: false });
+  const sloaneRig = createSuspectModel('sloane', 0, -4.25, 0, { seated: false });
+  const crossRig = createSuspectModel('cross', 3.7, -3.55, 0, { seated: false });
+  attachSuspectLabel(maraRig, 'MARA', 3.45, { width: 1.7, height: 0.42, fontSize: 34 });
+  attachSuspectLabel(sloaneRig, 'SLOANE', 3.45, { width: 1.8, height: 0.42, fontSize: 34 });
+  attachSuspectLabel(crossRig, 'CROSS', 3.45, { width: 1.7, height: 0.42, fontSize: 34 });
 
   const lectern = new THREE.Group();
   lectern.position.set(0, 0, 1.55);
@@ -1352,10 +2042,13 @@ function buildMeridianHall() {
   addPoint(0xd6a35c, 0.9, 7, 5.8, 2.7, 4.8);
   addPoint(0x6d9da6, 0.9, 7, -5.8, 2.7, 4.8);
   addPoint(0xd4b16f, 0.52, 11, 0, 2.6, 5.1);
+  maraRig.keyLight = addPoint(0xe0b56c, 0.22, 5.5, -3.7, 2.35, -2.65);
+  sloaneRig.keyLight = addPoint(0x8fc1ca, 0.2, 5.5, 0, 2.4, -3.2);
+  crossRig.keyLight = addPoint(0xd3a06a, 0.22, 5.5, 3.7, 2.35, -2.65);
 
   addHotspot({ id: 'final_lectern', label: state.ending ? 'Review the resolution' : 'Make the accusation', x: 0, y: 1.8, z: 1.18, action: () => (state.ending ? showEnding(state.ending) : openAccusation()), persistent: true, range: 3.6 });
   setSpawn({ x: -2.0, y: 1.65, z: 5.55 }, -0.31, -0.02);
-  if (state.ending) applyEndingScene(state.ending);
+  if (state.ending) applyEndingScene(state.ending, { immediate: true });
 }
 
 function inspectSceneEvidence(id, zone = null) {
@@ -1537,6 +2230,42 @@ function showAct4Briefing() {
 
 let connectionMessage = '';
 
+const FOCUS_DATA_ATTRIBUTES = [
+  'data-tab',
+  'data-case-id',
+  'data-connect-id',
+  'data-ask-topic',
+  'data-present-evidence',
+  'data-accuse-suspect',
+  'data-citation-id'
+];
+
+function captureRenderFocus(root) {
+  const active = document.activeElement;
+  if (!active || !root?.contains(active)) return null;
+  if (active.id) return { id: active.id };
+  for (const attribute of FOCUS_DATA_ATTRIBUTES) {
+    if (active.hasAttribute?.(attribute)) return { attribute, value: active.getAttribute(attribute) };
+  }
+  return null;
+}
+
+function restoreRenderFocus(root, descriptor) {
+  if (!root || !descriptor) return;
+  requestAnimationFrame(() => {
+    let target = null;
+    if (descriptor.id) {
+      const candidate = document.getElementById(descriptor.id);
+      if (candidate && root.contains(candidate)) target = candidate;
+    } else if (descriptor.attribute) {
+      target = [...root.querySelectorAll(`[${descriptor.attribute}]`)].find(
+        (element) => element.getAttribute(descriptor.attribute) === descriptor.value
+      );
+    }
+    target?.focus?.({ preventScroll: true });
+  });
+}
+
 function openNotebook(tab = 'evidence') {
   activeNotebookTab = tab;
   selectedConnectionIds = selectedConnectionIds.filter((id) => hasAnyItem(state, id));
@@ -1552,6 +2281,7 @@ function openNotebook(tab = 'evidence') {
 function renderNotebook() {
   const root = $('#notebook-root');
   if (!root) return;
+  const focusDescriptor = captureRenderFocus(root);
   root.innerHTML = `
     <div class="tabbar" role="tablist" aria-label="Case file sections">
       ${[
@@ -1575,6 +2305,7 @@ function renderNotebook() {
     });
   });
   renderNotebookPanel();
+  restoreRenderFocus(root, focusDescriptor);
 }
 
 function renderNotebookPanel() {
@@ -1775,6 +2506,7 @@ function openDialogue(suspectId) {
     mode: 'ask',
     tone: 'neutral',
     pendingTone: false,
+    performanceRead: behavioralRead(suspectId, 'neutral'),
     response: firstLead
       ? `${SUSPECTS[suspectId].name} was questioned before the others could compare stories. ${getItem(state, firstLead).summary}`
       : `${SUSPECTS[suspectId].name} waits under a separate pool of light. Establish a statement with Ask, then test it with Present evidence.`
@@ -1782,18 +2514,22 @@ function openDialogue(suspectId) {
   openModal({
     kicker: 'INTERROGATION',
     title: SUSPECTS[suspectId].name,
-    className: 'wide',
+    className: 'interrogation',
     html: '<div id="dialogue-root"></div>',
     onClose: () => {
+      stopCinematicCamera({ restore: true });
       activeDialogue = null;
     }
   });
+  startCinematicCamera('dialogue', suspectId);
+  triggerSuspectReaction(suspectId, firstLead ? 'guarded' : 'answer', 0.55, { speaking: false });
   renderDialogue();
 }
 
 function renderDialogue() {
   const root = $('#dialogue-root');
   if (!root || !activeDialogue) return;
+  const focusDescriptor = captureRenderFocus(root);
   const suspectId = activeDialogue.suspectId;
   const suspect = SUSPECTS[suspectId];
   const dialogueState = state.dialogue[suspectId];
@@ -1810,6 +2546,10 @@ function renderDialogue() {
         </div>
       </aside>
       <section class="dialogue-pane">
+        <div class="performance-read" aria-label="Observed behaviour">
+          <span>OBSERVED</span>
+          <p>${activeDialogue.performanceRead}</p>
+        </div>
         <div class="dialogue-response" data-tone="${activeDialogue.tone}" role="status" aria-live="polite">
           ${activeDialogue.response}
           ${activeDialogue.pendingTone ? renderToneChoice() : ''}
@@ -1860,6 +2600,7 @@ function renderDialogue() {
     closeModal({ restoreFocus: false });
     requestMouseLook();
   });
+  restoreRenderFocus(root, focusDescriptor);
 }
 
 function renderToneChoice() {
@@ -1883,8 +2624,11 @@ function handleAsk(suspectId, topicId) {
   const result = askQuestion(state, suspectId, topicId);
   if (!result) return;
   activeDialogue.response = result.text;
+  activeDialogue.performanceRead = behavioralRead(suspectId, topicId);
   activeDialogue.tone = 'asked';
   activeDialogue.pendingTone = false;
+  const guardedTopics = new Set(['motive', 'trial', 'accounts', 'conservatory']);
+  triggerSuspectReaction(suspectId, guardedTopics.has(topicId) ? 'guarded' : 'answer', 0.78);
   saveState();
   updateHUD();
   renderDialogue();
@@ -1896,11 +2640,36 @@ function handlePresent(suspectId, evidenceId) {
   activeDialogue.response = result.text;
   activeDialogue.tone = result.tone || 'neutral';
   activeDialogue.pendingTone = Boolean(result.needsConfrontationTone);
+  const reactionMap = {
+    contradiction: 'contradiction',
+    resolved: 'resolved',
+    defensive: 'defensive',
+    angry: 'anger',
+    dismissive: 'defensive',
+    'cleared-in-part': 'relief',
+    'corroborated-in-part': 'resolved',
+    generic: 'consider'
+  };
+  const readCue = result.contradiction
+    ? 'contradiction'
+    : result.tone === 'resolved' || result.tone === 'cleared-in-part' || result.tone === 'corroborated-in-part'
+      ? 'resolved'
+      : result.tone === 'angry'
+        ? 'anger'
+        : result.tone === 'defensive' || result.tone === 'dismissive'
+          ? 'defensive'
+          : 'generic';
+  activeDialogue.performanceRead = behavioralRead(suspectId, readCue);
+  triggerSuspectReaction(suspectId, reactionMap[result.tone] || 'consider', result.contradiction ? 1.15 : 0.86);
   saveState();
   updateHUD();
   if (result.contradiction) {
     const item = result.testimonyId ? getItem(state, result.testimonyId) : null;
-    showToast(`<strong>Contradiction caught:</strong> ${item?.title || SUSPECTS[suspectId].name}`, 4500);
+    if (suspectId === 'mara' && !state.contradictions.includes(state.variant)) {
+      showToast(`<strong>Contradiction caught · red herring resolved:</strong> ${item?.title || SUSPECTS[suspectId].name}. The lectern is open, but this does not prove the killer’s chain.`, 5400);
+    } else {
+      showToast(`<strong>Contradiction caught:</strong> ${item?.title || SUSPECTS[suspectId].name}`, 4500);
+    }
   }
   renderDialogue();
 }
@@ -1912,6 +2681,8 @@ function chooseConfrontationTone(tone) {
   activeDialogue.pendingTone = false;
   activeDialogue.tone = 'contradiction';
   activeDialogue.response += `<br><br><strong>${item.title}.</strong> ${item.summary}`;
+  activeDialogue.performanceRead = behavioralRead(activeDialogue.suspectId, 'contradiction');
+  triggerSuspectReaction(activeDialogue.suspectId, tone === 'measured' ? 'slip' : 'break', tone === 'measured' ? 1 : 1.2);
   saveState();
   updateHUD();
   showToast(`<strong>Confrontation result:</strong> ${item.title}`, 4300);
@@ -1926,15 +2697,19 @@ function openAccusation() {
   openModal({
     kicker: 'FINAL ACCUSATION',
     title: 'Motive · Means · Opportunity',
-    className: 'wide',
-    html: '<div id="accusation-root"></div>'
+    className: 'wide accusation-cinematic',
+    html: '<div id="accusation-root"></div>',
+    onClose: () => stopCinematicCamera({ restore: true })
   });
+  startCinematicCamera('accusation', accusationDraft.suspectId);
+  if (accusationDraft.suspectId) triggerSuspectReaction(accusationDraft.suspectId, 'guarded', 0.5, { speaking: false });
   renderAccusation();
 }
 
 function renderAccusation() {
   const root = $('#accusation-root');
   if (!root) return;
+  const focusDescriptor = captureRenderFocus(root);
   accusationDraft.selectedIds = accusationDraft.selectedIds.filter((id) => hasAnyItem(state, id)).slice(0, 5);
   const selectedSuspect = accusationDraft.suspectId;
   const coverage = selectedSuspect
@@ -1967,6 +2742,7 @@ function renderAccusation() {
           ${renderCoverageChip('Direct fact', coverage.direct)}
         </div>
         <p class="title-note">${accusationDraft.selectedIds.length}/5 citations selected. At least 3 are required.</p>
+        ${selectedSuspect ? `<div class="tribunal-read"><span>ROOM READ</span><p>${behavioralRead(selectedSuspect, accusationDraft.selectedIds.length ? 'defensive' : 'neutral')}</p></div>` : ''}
       </div>
       <div>
         <p class="eyebrow">SUPPORTING EVIDENCE</p>
@@ -1992,6 +2768,10 @@ function renderAccusation() {
   root.querySelectorAll('[data-accuse-suspect]').forEach((button) => {
     button.addEventListener('click', () => {
       accusationDraft.suspectId = button.dataset.accuseSuspect;
+      if (cameraDirector?.mode === 'accusation') cameraDirector.focusId = accusationDraft.suspectId;
+      suspectModels.forEach((rig, id) => {
+        triggerSuspectReaction(id, id === accusationDraft.suspectId ? 'accused' : 'consider', id === accusationDraft.suspectId ? 0.82 : 0.3, { speaking: false });
+      });
       renderAccusation();
     });
   });
@@ -2003,11 +2783,16 @@ function renderAccusation() {
       } else {
         accusationDraft.selectedIds = accusationDraft.selectedIds.filter((value) => value !== id);
       }
+      if (accusationDraft.suspectId) triggerSuspectReaction(accusationDraft.suspectId, checkbox.checked ? 'defensive' : 'consider', 0.42, { speaking: false });
       renderAccusation();
     });
   });
-  $('#accusation-review-file').addEventListener('click', () => openNotebook('connections'));
+  $('#accusation-review-file').addEventListener('click', () => {
+    stopCinematicCamera({ restore: true });
+    openNotebook('connections');
+  });
   $('#submit-accusation').addEventListener('click', openAccusationConfirmation);
+  restoreRenderFocus(root, focusDescriptor);
 }
 
 function renderCoverageChip(label, met) {
@@ -2018,10 +2803,12 @@ function openAccusationConfirmation() {
   const suspect = SUSPECTS[accusationDraft.suspectId];
   if (!suspect || accusationDraft.selectedIds.length < 3) return;
   const cited = accusationDraft.selectedIds.map((id) => getItem(state, id)).filter(Boolean);
+  triggerSuspectReaction(accusationDraft.suspectId, 'accused', 1, { speaking: false });
   openModal({
     kicker: 'FINAL CHECK',
     title: `Accuse ${suspect.name}?`,
-    className: 'compact',
+    className: 'compact accusation-cinematic accusation-confirmation',
+    onClose: () => stopCinematicCamera({ restore: true }),
     html: `
       <p class="lead">This closes the case. The accusation will be judged only on the following cited chain:</p>
       <ul>${cited.map((item) => `<li><strong>${item.title}</strong> — ${item.summary}</li>`).join('')}</ul>
@@ -2035,11 +2822,18 @@ function openAccusationConfirmation() {
   $('#confirm-accusation').addEventListener('click', commitAccusation);
 }
 
+function updateFinalLecternHotspot() {
+  const lectern = hotspots.find((entry) => entry.id === 'final_lectern');
+  if (lectern) lectern.label = state.ending ? 'Review the resolution' : 'Make the accusation';
+}
+
 function commitAccusation() {
   const result = evaluateAccusation(state, accusationDraft.suspectId, accusationDraft.selectedIds);
   state.ending = result;
   saveState();
-  applyEndingScene(result);
+  stopCinematicCamera({ restore: false });
+  updateFinalLecternHotspot();
+  applyEndingScene(result, { immediate: false });
   showEnding(result);
   updateHUD();
 }
@@ -2052,7 +2846,7 @@ function showEnding(result) {
   openModal({
     kicker: `${palette.symbol} ${palette.label}`,
     title: result.title,
-    className: 'wide',
+    className: 'wide ending-cinematic',
     closable: true,
     html: `
       <div class="ending-panel">
@@ -2081,6 +2875,7 @@ function showEnding(result) {
   $('#ending-case-file').addEventListener('click', () => openNotebook('objectives'));
   $('#ending-title').addEventListener('click', () => {
     closeModal({ restoreFocus: false });
+    endingDirector = null;
     showTitle();
   });
   $('#ending-new-case').addEventListener('click', () => {
@@ -2090,31 +2885,58 @@ function showEnding(result) {
 }
 
 let endingSceneGroup = null;
-function applyEndingScene(result) {
+
+function resetSuspectStaging() {
+  suspectModels.forEach((rig) => {
+    rig.root.position.copy(rig.basePosition);
+    rig.root.rotation.set(0, rig.baseRotation, 0);
+    rig.root.scale.setScalar(1);
+    rig.performance.position.set(0, 0, 0);
+    rig.performance.rotation.set(0, 0, 0);
+    rig.performance.scale.setScalar(1);
+    rig.reaction = null;
+    rig.speakingUntil = 0;
+    rig.legs.forEach(({ upper, lower }) => {
+      const upperRest = upper.pivot.userData.restRotation;
+      const lowerRest = lower.pivot.userData.restRotation;
+      if (upperRest) upper.pivot.rotation.set(upperRest.x, upperRest.y, upperRest.z);
+      if (lowerRest) lower.pivot.rotation.set(lowerRest.x, lowerRest.y, lowerRest.z);
+    });
+  });
+}
+
+function disposeEndingSceneGroup() {
+  if (!endingSceneGroup) return;
+  endingSceneGroup.traverse((object) => {
+    object.geometry?.dispose?.();
+    const objectMaterials = Array.isArray(object.material) ? object.material : object.material ? [object.material] : [];
+    objectMaterials.forEach((material) => {
+      material.map?.dispose?.();
+      material.dispose?.();
+    });
+  });
+  world.remove(endingSceneGroup);
+  endingSceneGroup = null;
+}
+
+function applyEndingScene(result, { immediate = false } = {}) {
   if (!scene || !result) return;
-  if (endingSceneGroup) world.remove(endingSceneGroup);
+  disposeEndingSceneGroup();
+  resetSuspectStaging();
   endingSceneGroup = new THREE.Group();
+  endingSceneGroup.name = 'Ending tableau';
   world.add(endingSceneGroup);
   const actualCulprit = result.culprit;
   const accused = result.suspectId;
+  const culpritRig = suspectModels.get(actualCulprit);
+  const accusedRig = suspectModels.get(accused);
 
   if (result.type === 'correct-sufficient') {
     scene.background.set(0x102126);
     scene.fog.color.set(0x102126);
     scene.fog.density = 0.024;
-    const culpritModel = suspectModels.get(actualCulprit);
-    if (culpritModel) {
-      culpritModel.scale.setScalar(1.08);
-      culpritModel.position.z += 0.45;
-    }
-    Object.entries(SUSPECTS).forEach(([id]) => {
-      if (id !== actualCulprit) {
-        const model = suspectModels.get(id);
-        if (model) model.scale.setScalar(0.94);
-      }
-    });
     const light = new THREE.SpotLight(0xf0c778, 8, 15, Math.PI / 8, 0.42, 1.3);
-    const target = culpritModel?.position || new THREE.Vector3(0, 0, -4);
+    const target = culpritRig?.basePosition || performanceScratch.v1.set(0, 0, -4);
     light.position.set(target.x, 5.2, target.z + 1.2);
     light.target.position.set(target.x, 1.4, target.z);
     endingSceneGroup.add(light, light.target);
@@ -2125,8 +2947,6 @@ function applyEndingScene(result) {
     scene.background.set(0x0c171a);
     scene.fog.color.set(0x0c171a);
     scene.fog.density = 0.036;
-    const culpritModel = suspectModels.get(actualCulprit);
-    if (culpritModel) culpritModel.position.x += 0.55;
     const lightA = new THREE.PointLight(0xd6aa68, 2.2, 9);
     lightA.position.set(-2.2, 3.6, -1.5);
     const lightB = new THREE.PointLight(0x77aeb8, 2.2, 9);
@@ -2139,25 +2959,149 @@ function applyEndingScene(result) {
     scene.background.set(0x030709);
     scene.fog.color.set(0x030709);
     scene.fog.density = 0.055;
-    const accusedModel = suspectModels.get(accused);
-    const culpritModel = suspectModels.get(actualCulprit);
-    if (accusedModel) {
-      accusedModel.position.x *= 0.35;
-      accusedModel.position.z = -3.0;
-    }
-    if (culpritModel) {
-      culpritModel.position.set(6.2, 0, -5.0);
-      culpritModel.rotation.y = Math.PI / 2;
-    }
     const falseLight = new THREE.SpotLight(0xa7b9bc, 3.0, 12, Math.PI / 7, 0.55, 1.4);
     falseLight.position.set(0, 4.6, -0.8);
-    falseLight.target.position.set(accusedModel?.position.x || 0, 1.1, accusedModel?.position.z || -3.0);
+    falseLight.target.position.set(accusedRig?.basePosition.x || 0, 1.1, -3.0);
     const exitLight = new THREE.PointLight(0xd6a35c, 3.8, 8);
     exitLight.position.set(7.2, 2.0, -5.2);
     endingSceneGroup.add(falseLight, falseLight.target, exitLight);
     const label = makeTextSprite('THE WRONG DOOR CLOSES', { width: 5.1, height: 0.65, fontSize: 34 });
     label.position.set(0, 4.7, -5.8);
     endingSceneGroup.add(label);
+  }
+
+  endingDirector = {
+    result,
+    elapsed: immediate ? 99 : 0,
+    duration: result.type === 'incorrect' ? 5.4 : 4.2,
+    cameraStart: camera.position.clone(),
+    cameraStartQuaternion: camera.quaternion.clone(),
+    targetCamera: new THREE.Vector3(0, 2.08, 3.85),
+    targetLook: new THREE.Vector3(0, 1.62, -3.75),
+    culpritRig,
+    accusedRig,
+    settled: false
+  };
+  triggerSuspectReaction(accused, 'accused', result.type === 'incorrect' ? 1.1 : 0.86, { speaking: false });
+  if (actualCulprit !== accused) triggerSuspectReaction(actualCulprit, 'slip', 1.05, { speaking: false });
+  if (immediate) updateEndingDirector(0);
+}
+
+function smoothStep01(value) {
+  const t = clamp(value, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+
+function updateEndingDirector(delta) {
+  if (!endingDirector) return;
+  const director = endingDirector;
+  director.elapsed += delta;
+  const t = director.elapsed >= 90 ? 1 : clamp(director.elapsed / director.duration, 0, 1);
+  const reveal = smoothStep01(clamp((t - 0.08) / 0.62, 0, 1));
+  // The dossier appears immediately, so establish its matching portrait within
+  // roughly one second rather than tying the camera move to the full tableau.
+  const cameraEase = smoothStep01(clamp(director.elapsed / 0.92, 0, 1));
+  const { result, culpritRig, accusedRig } = director;
+
+  suspectModels.forEach((rig, id) => {
+    const base = rig.basePosition;
+    let targetX = base.x;
+    let targetZ = base.z;
+    let targetScale = 1;
+    let targetRotation = rig.baseRotation;
+    if (result.type === 'correct-sufficient') {
+      if (id === result.culprit) {
+        targetZ = base.z + 0.72;
+        targetScale = 1.075;
+      } else {
+        targetScale = 0.94;
+        targetRotation = normalizeAngle(rig.baseRotation + Math.sign(base.x || 1) * 0.08);
+      }
+    } else if (result.type === 'correct-insufficient') {
+      if (id === result.culprit) {
+        targetX = base.x + (base.x >= 0 ? 0.58 : -0.58);
+        targetZ = base.z + 0.18;
+      } else {
+        targetScale = 0.965;
+      }
+    } else {
+      if (id === result.suspectId) {
+        targetX = base.x * 0.36;
+        targetZ = -3.0;
+        targetScale = 1.04;
+      }
+      if (id === result.culprit) {
+        targetX = 6.55;
+        targetZ = -5.05;
+        targetRotation = Math.PI / 2;
+        targetScale = 0.93;
+      }
+    }
+    rig.root.position.set(
+      THREE.MathUtils.lerp(base.x, targetX, reveal),
+      base.y,
+      THREE.MathUtils.lerp(base.z, targetZ, reveal)
+    );
+    rig.root.scale.setScalar(THREE.MathUtils.lerp(1, targetScale, reveal));
+    rig.root.rotation.y = dampAngle(rig.root.rotation.y, targetRotation, director.elapsed >= 90 ? 100 : 4.2, Math.max(delta, 0.016));
+
+    if (!rig.seated && !state.settings.reduceMotion) {
+      const travel = Math.hypot(targetX - base.x, targetZ - base.z);
+      const walkEnvelope = Math.sin(clamp(reveal, 0, 1) * Math.PI) * Math.min(1, travel / 2.5);
+      const stride = Math.sin(reveal * Math.PI * 7) * 0.23 * walkEnvelope;
+      rig.legs[0].upper.pivot.rotation.x = (rig.legs[0].upper.pivot.userData.restRotation?.x || 0) + stride;
+      rig.legs[1].upper.pivot.rotation.x = (rig.legs[1].upper.pivot.userData.restRotation?.x || 0) - stride;
+      rig.legs[0].lower.pivot.rotation.x = Math.max(0, -stride) * 0.5;
+      rig.legs[1].lower.pivot.rotation.x = Math.max(0, stride) * 0.5;
+      rig.performance.position.y = Math.abs(Math.sin(reveal * Math.PI * 7)) * 0.022 * walkEnvelope;
+    }
+  });
+
+  let focusRig = culpritRig;
+  if (result.type === 'incorrect') focusRig = t < 0.64 ? accusedRig : culpritRig;
+  if (focusRig) {
+    // Reuse the proven interrogation portrait geometry: a close, actor-relative
+    // lens keeps the subject in the open left third beside the ending dossier.
+    director.targetCamera.set(
+      focusRig.root.position.x + focusRig.profile.shotSide * 1.18,
+      focusRig.root.position.y + 2.34,
+      focusRig.root.position.z + 2.34
+    );
+    focusRig.head.getWorldPosition(director.targetLook);
+    const shotDx = director.targetLook.x - director.targetCamera.x;
+    const shotDz = director.targetLook.z - director.targetCamera.z;
+    const shotLength = Math.hypot(shotDx, shotDz) || 1;
+    const frameAmount = result.type === 'incorrect' && t >= 0.64 ? 1.15 : 1.08;
+    director.targetLook.x -= (shotDz / shotLength) * frameAmount;
+    director.targetLook.z -= (-shotDx / shotLength) * frameAmount;
+    director.targetLook.y += 0.02;
+  }
+  performanceScratch.lookObject.position.copy(director.targetCamera);
+  performanceScratch.lookObject.lookAt(director.targetLook);
+  performanceScratch.q1.copy(performanceScratch.lookObject.quaternion);
+  if (director.elapsed >= 90) {
+    camera.position.copy(director.targetCamera);
+    camera.quaternion.copy(performanceScratch.q1);
+  } else if (cameraEase < 0.995) {
+    camera.position.lerpVectors(director.cameraStart, director.targetCamera, cameraEase);
+    camera.quaternion.copy(director.cameraStartQuaternion).slerp(performanceScratch.q1, cameraEase);
+  } else {
+    const cameraAlpha = 1 - Math.exp(-Math.max(delta, 0.016) * 2.8);
+    camera.position.lerp(director.targetCamera, cameraAlpha);
+    camera.quaternion.slerp(performanceScratch.q1, cameraAlpha);
+  }
+
+  if (t >= 1 && !director.settled) {
+    director.settled = true;
+    suspectModels.forEach((rig) => {
+      rig.performance.position.y = 0;
+      rig.legs.forEach(({ upper, lower }) => {
+        const upperRest = upper.pivot.userData.restRotation;
+        const lowerRest = lower.pivot.userData.restRotation;
+        if (upperRest) upper.pivot.rotation.set(upperRest.x, upperRest.y, upperRest.z);
+        if (lowerRest) lower.pivot.rotation.set(lowerRest.x, lowerRest.y, lowerRest.z);
+      });
+    });
   }
 }
 
@@ -2263,11 +3207,12 @@ function openControls() {
         <div class="control-row"><span>Inspect focused hotspot</span><span><kbd>E</kbd> or click</span></div>
         <div class="control-row"><span>Open case file</span><span><kbd>N</kbd></span></div>
         <div class="control-row"><span>Open controls</span><span><kbd>C</kbd></span></div>
+        <div class="control-row"><span>Toggle fullscreen</span><span><kbd>F</kbd></span></div>
         <div class="control-row"><span>Release mouse / close UI</span><span><kbd>Esc</kbd></span></div>
         <div class="control-row"><span>Navigate all UI</span><span><kbd>Tab</kbd> / <kbd>Enter</kbd></span></div>
       </div>
       <div class="rule"></div>
-      <p>Hotspots use a diamond marker and a text prompt; clue state is never communicated by colour alone. The case file, dialogue tree, settings, and accusation interface are fully keyboard-operable.</p>
+      <p>Evidence and exits use a diamond marker and text prompt. Suspects are directly interactable: focus the person and press <kbd>E</kbd> or click. Clue state is never communicated by colour alone. The case file, dialogue tree, settings, and accusation interface are fully keyboard-operable.</p>
       <div class="modal-actions"><button id="controls-done" class="btn primary" type="button">Return</button></div>
     `
   });
@@ -2282,7 +3227,7 @@ function updatePlayerMovement(delta) {
     !state.started ||
     state.ending ||
     modalOpen ||
-    document.pointerLockElement !== dom.canvas ||
+    (document.pointerLockElement !== dom.canvas && !QA_MODE) ||
     !dom.title.classList.contains('hidden')
   ) {
     return;
@@ -2341,7 +3286,8 @@ function updateHotspots(elapsed) {
     const targetScale = activeHotspot === hotspot ? 1.25 : 1;
     if (animateMarkers) {
       hotspot.group.position.y = hotspot.baseY + Math.sin(markerPulse * 2.1 + index) * 0.035;
-      hotspot.group.scale.lerp(new THREE.Vector3(targetScale, targetScale, targetScale), Math.min(1, elapsed * 12));
+      hotspotScaleScratch.setScalar(targetScale);
+      hotspot.group.scale.lerp(hotspotScaleScratch, Math.min(1, elapsed * 12));
     } else {
       hotspot.group.position.y = hotspot.baseY;
       hotspot.group.scale.setScalar(targetScale);
@@ -2353,7 +3299,7 @@ function updateActiveHotspot() {
   if (
     !state.started ||
     modalOpen ||
-    document.pointerLockElement !== dom.canvas ||
+    (document.pointerLockElement !== dom.canvas && !QA_MODE) ||
     !dom.title.classList.contains('hidden') ||
     state.ending
   ) {
@@ -2378,6 +3324,7 @@ function updateActiveHotspot() {
 
 function setActiveHotspot(hotspot) {
   activeHotspot = hotspot;
+  focusedSuspectId = hotspot?.id?.startsWith('suspect_') ? hotspot.id.slice('suspect_'.length) : null;
   dom.reticle.classList.toggle('active', Boolean(hotspot));
   if (!hotspot) {
     dom.prompt.classList.add('hidden');
@@ -2413,12 +3360,26 @@ function updateAnimatedSystems(delta) {
       attribute.needsUpdate = true;
     } else if (system.type === 'dust' && !state.settings.reduceMotion) {
       system.object.rotation.y += delta * system.speed;
+    } else if (system.type === 'suspect') {
+      updateSuspectPerformance(system.rig, delta);
     }
   });
+
+  if (interrogationFillLight) {
+    const focusedRig = activeDialogue ? suspectModels.get(activeDialogue.suspectId) : null;
+    const baseIntensity = interrogationFillLight.userData.baseIntensity || interrogationFillLight.intensity;
+    const targetIntensity = focusedRig ? baseIntensity * 2.1 : baseIntensity;
+    interrogationFillLight.intensity = dampValue(interrogationFillLight.intensity, targetIntensity, 4, delta);
+    if (focusedRig) {
+      focusedRig.head.getWorldPosition(performanceScratch.v1);
+      performanceScratch.v2.copy(performanceScratch.v1).add(performanceScratch.v3.set(-focusedRig.profile.shotSide * 0.8, 0.65, 1.1));
+      interrogationFillLight.position.lerp(performanceScratch.v2, 1 - Math.exp(-delta * 4.2));
+    }
+  }
 }
 
 function updateTitleCamera(delta) {
-  if (dom.title.classList.contains('hidden') || state.settings.reduceMotion) return;
+  if (dom.title.classList.contains('hidden') || state.settings.reduceMotion || cameraDirector || endingDirector) return;
   titleCameraPhase += delta * 0.12;
   const radius = state.act === 1 ? 4.8 : 5.6;
   camera.position.x = Math.sin(titleCameraPhase) * 0.7;
@@ -2434,30 +3395,46 @@ function updatePerformance(delta) {
   fpsWindow.push(fps);
   if (fpsWindow.length > 120) fpsWindow.shift();
   fpsDisplayTimer += delta;
-  if (fpsDisplayTimer >= 0.5) {
-    const average = fpsWindow.reduce((sum, value) => sum + value, 0) / Math.max(1, fpsWindow.length);
-    dom.fpsLabel.textContent = `${Math.round(average)} FPS`;
-    fpsDisplayTimer = 0;
-    if (
-      !autoQualityAssessed &&
-      state.settings.quality === 'auto' &&
-      performance.now() - bootTime > 8000 &&
-      fpsWindow.length >= 90
-    ) {
-      autoQualityAssessed = true;
-      if (average < 48 && effectiveQuality !== 'low') {
-        state.flags.performanceFallback = true;
-        applyQuality('auto', { persist: false });
-        saveState();
-        showToast('<strong>Performance fallback enabled.</strong> Pixel ratio and shadows were reduced to protect frame rate.', 5000);
-      }
+  if (fpsDisplayTimer < 0.5) return;
+
+  const sampleSeconds = fpsDisplayTimer;
+  const average = fpsWindow.reduce((sum, value) => sum + value, 0) / Math.max(1, fpsWindow.length);
+  dom.fpsLabel.textContent = `${Math.round(average)} FPS`;
+  fpsDisplayTimer = 0;
+
+  if (state.settings.quality !== 'auto' || performance.now() - bootTime <= 8000 || fpsWindow.length < 90) {
+    autoQualityStableSeconds = 0;
+    autoQualityRecoverySeconds = 0;
+    return;
+  }
+
+  autoQualityAssessed = true;
+  if (!state.flags.performanceFallback) {
+    autoQualityStableSeconds = average < 48 ? autoQualityStableSeconds + sampleSeconds : Math.max(0, autoQualityStableSeconds - sampleSeconds * 1.5);
+    if (autoQualityStableSeconds >= 5) {
+      state.flags.performanceFallback = true;
+      autoQualityStableSeconds = 0;
+      autoQualityRecoverySeconds = 0;
+      applyQuality('auto', { persist: false });
+      saveState();
+      showToast('<strong>Performance fallback enabled.</strong> Pixel ratio and shadows were reduced to protect frame rate.', 5000);
+    }
+  } else {
+    autoQualityRecoverySeconds = average >= 58 ? autoQualityRecoverySeconds + sampleSeconds : Math.max(0, autoQualityRecoverySeconds - sampleSeconds * 1.25);
+    if (autoQualityRecoverySeconds >= 18) {
+      state.flags.performanceFallback = false;
+      autoQualityRecoverySeconds = 0;
+      autoQualityStableSeconds = 0;
+      applyQuality('auto', { persist: false });
+      saveState();
+      if (effectiveQuality !== 'low') showToast('<strong>Rendering quality restored.</strong> Auto mode detected sustained frame-rate headroom.', 4200);
     }
   }
 }
 
-function animate() {
-  const delta = Math.min(clock.getDelta(), 0.05);
-  if (state.started && !state.ending && dom.title.classList.contains('hidden')) {
+function advanceFrame(delta) {
+  worldElapsed += delta;
+  if (state.started && !state.ending && dom.title.classList.contains('hidden') && !modalOpen) {
     state.playSeconds += delta;
     autosaveTimer += delta;
     if (autosaveTimer >= 10) {
@@ -2467,6 +3444,8 @@ function animate() {
   }
   updateTitleCamera(delta);
   updatePlayerMovement(delta);
+  if (endingDirector) updateEndingDirector(delta);
+  else updateCinematicCamera(delta);
   updateAnimatedSystems(delta);
   updateHotspots(delta);
   updateActiveHotspot();
@@ -2474,7 +3453,54 @@ function animate() {
   renderer.render(scene, camera);
 }
 
-// Exposed for automated QA; it does not alter normal play unless explicitly invoked from developer tools.
+function animate() {
+  advanceFrame(Math.min(clock.getDelta(), 0.05));
+}
+
+window.render_game_to_text = () => JSON.stringify({
+  coordinateSystem: 'Right-handed Three.js world; +x right, +y up, camera yaw 0 faces -z.',
+  mode: !dom.title.classList.contains('hidden')
+    ? 'title'
+    : state.ending
+      ? 'ending'
+      : modalOpen
+        ? activeDialogue
+          ? 'dialogue'
+          : 'case-ui'
+        : 'exploration',
+  act: state.act,
+  scene: dom.sceneTitle.textContent,
+  objective: getObjective(state),
+  player: camera ? {
+    x: Number(camera.position.x.toFixed(3)),
+    y: Number(camera.position.y.toFixed(3)),
+    z: Number(camera.position.z.toFixed(3)),
+    yaw: Number(yaw.toFixed(4)),
+    pitch: Number(pitch.toFixed(4))
+  } : null,
+  interaction: activeHotspot ? {
+    id: activeHotspot.id,
+    label: activeHotspot.label,
+    inRange: activeHotspot.distance <= activeHotspot.range
+  } : null,
+  modal: modalOpen ? dom.modalTitle.textContent : null,
+  dialogueSuspect: activeDialogue?.suspectId || null,
+  evidenceCount: state.evidence.length,
+  testimonyCount: state.testimony.length,
+  deductionCount: state.deductions.length,
+  endingType: state.ending?.type || null
+});
+
+window.advanceTime = (milliseconds = 1000 / 60) => {
+  const total = clamp(Number(milliseconds) || 0, 0, 10_000);
+  const steps = Math.max(1, Math.ceil(total / (1000 / 60)));
+  const delta = total / steps / 1000;
+  for (let index = 0; index < steps; index += 1) advanceFrame(delta);
+  return window.render_game_to_text();
+};
+
+// Exposed only in explicit QA mode (`?qa` or a pre-set global flag).
+if (QA_MODE) {
 window.__GLASS_HOUR_TEST__ = {
   getState: () => JSON.parse(JSON.stringify(state)),
   reset: () => {
@@ -2547,16 +3573,85 @@ window.__GLASS_HOUR_TEST__ = {
     pixelRatio: renderer.getPixelRatio(),
     shadows: renderer.shadowMap.enabled
   } : null,
+  shadowSnapshot: () => shadowLights.map((light) => ({
+    size: [light.shadow?.mapSize?.x || 0, light.shadow?.mapSize?.y || 0],
+    allocatedSize: [light.shadow?.map?.width || 0, light.shadow?.map?.height || 0],
+    hasMap: Boolean(light.shadow?.map),
+    mapId: light.shadow?.map?.texture?.uuid || light.shadow?.map?.uuid || null,
+    castShadow: Boolean(light.castShadow)
+  })),
+  qualityResizeProbe: () => {
+    const snapshot = () => shadowLights.map((light) => ({
+      size: [light.shadow?.mapSize?.x || 0, light.shadow?.mapSize?.y || 0],
+      allocatedSize: [light.shadow?.map?.width || 0, light.shadow?.map?.height || 0],
+      hasMap: Boolean(light.shadow?.map),
+      mapId: light.shadow?.map?.texture?.uuid || light.shadow?.map?.uuid || null
+    }));
+    const before = snapshot();
+    applyQuality('high', { persist: false });
+    const afterHigh = snapshot();
+    applyQuality('balanced', { persist: false });
+    return { before, afterHigh, afterBalanced: snapshot() };
+  },
   openAccusation: () => openAccusation(),
   forceEnding: (suspectId, selectedIds) => {
     const result = evaluateAccusation(state, suspectId, selectedIds);
     state.ending = result;
     saveState();
+    updateFinalLecternHotspot();
     applyEndingScene(result);
     showEnding(result);
     return result;
   },
-  evaluate: (suspectId, selectedIds) => evaluateAccusation(state, suspectId, selectedIds)
+  evaluate: (suspectId, selectedIds) => evaluateAccusation(state, suspectId, selectedIds),
+  npcSnapshot: () => Object.fromEntries([...suspectModels.entries()].map(([id, rig]) => [id, {
+    position: rig.root.position.toArray(),
+    rotationY: rig.root.rotation.y,
+    headRotation: [rig.head.rotation.x, rig.head.rotation.y, rig.head.rotation.z],
+    mouthScaleY: rig.mouth.scale.y,
+    reaction: rig.reaction?.type || null,
+    stress: rig.stress,
+    articulatedMeshes: rig.hitMeshes.length,
+    screen: (() => {
+      const point = rig.head.getWorldPosition(new THREE.Vector3()).project(camera);
+      return [point.x, point.y, point.z];
+    })()
+  }])),
+  triggerReaction: (suspectId, type = 'contradiction') => {
+    triggerSuspectReaction(suspectId, type, 1.1);
+    return true;
+  },
+  endingSnapshot: () => endingDirector ? {
+    type: endingDirector.result.type,
+    elapsed: endingDirector.elapsed,
+    duration: endingDirector.duration,
+    settled: endingDirector.settled
+  } : null,
+  setEndingProgress: (progress = 1) => {
+    if (!endingDirector) return null;
+    const normalizedProgress = clamp(Number(progress) || 0, 0, 1);
+    endingDirector.elapsed = normalizedProgress >= 1 ? 99 : endingDirector.duration * normalizedProgress;
+    updateEndingDirector(0);
+    return {
+      type: endingDirector.result.type,
+      elapsed: endingDirector.elapsed,
+      duration: endingDirector.duration,
+      settled: endingDirector.settled
+    };
+  },
+  getHotspotLabel: (id) => hotspots.find((entry) => entry.id === id)?.label || null,
+  getAccusationDraft: () => JSON.parse(JSON.stringify(accusationDraft)),
+  beginNewCase: () => {
+    beginNewCase();
+    return JSON.parse(JSON.stringify(accusationDraft));
+  },
+  cameraSnapshot: () => ({
+    position: camera.position.toArray(),
+    quaternion: [camera.quaternion.x, camera.quaternion.y, camera.quaternion.z, camera.quaternion.w],
+    director: cameraDirector ? { mode: cameraDirector.mode, focusId: cameraDirector.focusId } : null
+  }),
+  pressedKeys: () => [...keys]
 };
+}
 
 bootstrap();

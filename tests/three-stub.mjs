@@ -4,6 +4,16 @@ class Vector3 {
   setScalar(value) { this.x = value; this.y = value; this.z = value; return this; }
   copy(other) { this.x = other.x; this.y = other.y; this.z = other.z; return this; }
   clone() { return new Vector3(this.x, this.y, this.z); }
+  add(other) { this.x += other.x; this.y += other.y; this.z += other.z; return this; }
+  applyQuaternion() { return this; }
+  project() { return this; }
+  toArray() { return [this.x, this.y, this.z]; }
+  lerpVectors(a, b, alpha) {
+    this.x = a.x + (b.x - a.x) * alpha;
+    this.y = a.y + (b.y - a.y) * alpha;
+    this.z = a.z + (b.z - a.z) * alpha;
+    return this;
+  }
   lerp(other, alpha) {
     this.x += (other.x - this.x) * alpha;
     this.y += (other.y - this.y) * alpha;
@@ -19,7 +29,16 @@ class Euler {
 }
 
 class Quaternion {
+  constructor(x = 0, y = 0, z = 0, w = 1) { this.x = x; this.y = y; this.z = z; this.w = w; }
   copy(other) { Object.assign(this, other); return this; }
+  clone() { return new Quaternion(this.x, this.y, this.z, this.w); }
+  slerp(other, alpha) {
+    this.x += (other.x - this.x) * alpha;
+    this.y += (other.y - this.y) * alpha;
+    this.z += (other.z - this.z) * alpha;
+    this.w += (other.w - this.w) * alpha;
+    return this;
+  }
 }
 
 class Object3D {
@@ -56,6 +75,17 @@ class Object3D {
   traverse(callback) {
     callback(this);
     for (const child of [...this.children]) child.traverse ? child.traverse(callback) : callback(child);
+  }
+  getWorldPosition(target) {
+    target.set(0, 0, 0);
+    let current = this;
+    while (current) { target.add(current.position); current = current.parent; }
+    return target;
+  }
+  localToWorld(vector) {
+    let current = this;
+    while (current) { vector.add(current.position); current = current.parent; }
+    return vector;
   }
   lookAt() {}
 }
@@ -195,7 +225,7 @@ class WebGLRenderer {
   }
 }
 
-const MathUtils = { clamp: (value, min, max) => Math.min(max, Math.max(min, value)) };
+const MathUtils = { clamp: (value, min, max) => Math.min(max, Math.max(min, value)), lerp: (a, b, t) => a + (b - a) * t };
 
 export {
   Vector3,

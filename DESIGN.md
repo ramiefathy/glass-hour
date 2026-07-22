@@ -10,7 +10,7 @@
 
 **Named visual style:** **geometric noir — brass, rain, and institutional paper**.
 
-The visual language combines desaturated blue-green darkness, warm brass focal lighting, hard geometric silhouettes, 1930s administrative typography, clock-face motifs, rain, dust, and paper records. It avoids the generic “low-poly neon” look: there are no purple gradients, stock card-grid menus, or externally sourced stylized models. Characters are austere sculptural figures because the interrogation system is carried by text, evidence, and staging rather than animation.
+The visual language combines desaturated blue-green darkness, warm brass focal lighting, hard geometric silhouettes, 1930s administrative typography, clock-face motifs, rain, dust, and paper records. It avoids the generic “low-poly neon” look: there are no purple gradients, stock card-grid menus, or externally sourced stylized models. Characters are articulated procedural figures whose breathing, blinking, gaze, fidgets, reaction poses, and cinematic staging support—but never replace—the evidence and text systems.
 
 ## 2. Canonical case frame
 

@@ -1,14 +1,18 @@
 # The Glass Hour — QA and Delivery Report
 
-**Delivery date:** July 21, 2026  
-**Entry point:** `index.html`  
-**Build system:** none  
-**Backend:** none  
+**Delivery date:** July 22, 2026
+
+**Entry point:** `index.html`
+
+**Build system:** none
+
+**Backend:** none
+
 **Primary automated viewport:** 1440×900
 
 ## 1. Delivery verdict
 
-No blocking gameplay defect is known. The solution graph, both culprit branches, all four decision dimensions, all three ending classes, red-herring resolution, save restoration, keyboard UI flow, semantic text contrast, and all four real Three.js scene builders passed their automated delivery checks.
+No blocking gameplay defect is known. The solution graph, both culprit branches, all four decision dimensions, all three ending classes, red-herring resolution, hostile-save normalization, keyboard UI flow, deterministic inspection hooks, articulated character layer, semantic text contrast, and all four real Three.js scene builders passed their automated delivery checks.
 
 The principal remaining validation limitations are physical target-hardware profiling and timed human playtesting. They are documented in `KNOWN_ISSUES.md` rather than represented as completed tests.
 
@@ -85,23 +89,30 @@ Verified in Chromium:
 - dialogue option activation with `Enter`;
 - notebook opening by `N` and modal closure by `Escape`;
 - both culprit branches and all three ending titles.
+- branch-aware save normalization, including rejection of unknown and opposite-branch items;
+- held movement-key cleanup on window blur;
+- focus restoration after dialogue, evidence, and accusation rerenders;
+- public `render_game_to_text()` and deterministic `advanceTime()` hooks;
+- keyboard activation of the `F` fullscreen control;
+- accusation-draft reset between cases and idempotent closed-case resume;
+- articulated suspect creation and evidence-reactive dialogue state.
 
-The test uses an in-page storage implementation because the sandbox blocks browser navigation to localhost. It passes the exact saved JSON into a fresh document, exercising serialization, normalization, Continue state, settings restoration, and resume logic.
+The browser UI test uses an in-page storage implementation to isolate reload behavior: it passes the exact saved JSON into a fresh document, exercising serialization, normalization, Continue state, settings restoration, and resume logic. A separate local-HTTP player-client pass verifies hosted navigation, scene entry, movement, visual capture, and text-state output.
 
 ### 2.6 Real WebGL and scene-budget pass — PASS
 
 Automated file: `tests/browser_webgl_smoke.py`
 
-The test injects the actual bundled `vendor/three.module.min.js`, creates a real WebGL context, renders each procedural act, captures screenshots, verifies central image variance, and samples in-game telemetry. It also switches to Low quality and verifies that effective quality becomes `low`, device pixel ratio is capped at 1, and shadows are disabled.
+The test injects the actual bundled `vendor/three.module.min.js`, creates a real WebGL context, renders each procedural act, captures screenshots, verifies central image variance, and samples in-game telemetry. It also exercises articulated actor reactions and mouth/head motion, dialogue and accusation camera framing, all three ending tableaux, incorrect-ending culprit escape staging, synchronous shadow-map reallocation, and Low-quality pixel-ratio/shadow behavior.
 
 Measured delivery run:
 
 | Metric | Result |
 |---|---:|
-| Cold start to interactive title | 0.62 s |
-| Minimum scene telemetry | 124 FPS |
+| Cold start to interactive title | 0.56 s |
+| Minimum scene telemetry | 120 FPS |
 | Maximum draw calls | 161 |
-| Maximum triangles | 14,504 |
+| Maximum triangles | 23,488 |
 | Context | WebGL 2.0 / OpenGL ES 3.0 Chromium |
 | Drawing buffer | 1440×900 |
 | Scenes instantiated | 4 / 4 |
@@ -120,13 +131,13 @@ Browser smoke testing additionally verifies keyboard paths through settings, not
 
 Scope boundary: free-look 3D movement is keyboard-plus-mouse by specification; full keyboard completion is required for the UI, not for pointer-look navigation.
 
-### 2.8 Cold-start and delivery-path test — PASS with sandbox limitation
+### 2.8 Cold-start and delivery-path test — PASS
 
 - Bundled renderer load: passed through the real-module WebGL test.
-- Interactive title under five seconds: 0.62 s measured.
+- Interactive title under five seconds: 0.56 s measured.
 - Static entry point and relative asset structure: checked.
 - Normal gameplay requires no external network request.
-- Direct browser navigation to a locally hosted test server could not be automated because the sandbox returns `ERR_BLOCKED_BY_ADMINISTRATOR` for localhost navigation. Manual launch on the target machine remains appropriate.
+- The game was also launched from local HTTP with the dedicated player-input client; it entered the Glasshouse, advanced simulated time, moved the player from x=0.012 to x=-1.982, produced a current screenshot and state record, and emitted no page/console error artifact.
 
 ### 2.9 Dead-end / soft-lock test — PASS
 
@@ -144,8 +155,8 @@ Verified by the 24-combination graph audit:
 
 | Criterion | Threshold | Delivery result | Status |
 |---|---:|---|---|
-| Frame rate | ≥60 FPS target; ≥30 fallback | 124 FPS minimum automated real-WebGL telemetry; adaptive lower tiers implemented | PASS* |
-| Load-to-interactive | ≤5 s | 0.62 s automated real-module cold start | PASS |
+| Frame rate | ≥60 FPS target; ≥30 fallback | 120 FPS minimum automated real-WebGL telemetry; adaptive lower tiers implemented | PASS* |
+| Load-to-interactive | ≤5 s | 0.56 s automated real-module cold start | PASS |
 | Full playthrough | 20–40 min | Designed content budget; not human-timed | NOT FORMALLY MEASURED |
 | Distinct suspects | ≥3 | 3 | PASS |
 | Evidence items | ≥12; ≥2 red herrings | 18 direct evidence items available per exhaustive branch, plus testimony/deductions; 2 primary red herrings | PASS |
@@ -182,12 +193,20 @@ bash tests/run_all.sh
 
 The aggregate command performs syntax, core, solution-graph, contrast, browser UI, and—when a virtual display is available—real WebGL tests.
 
+For an exact-tree check that does not overwrite the committed visual review artifacts:
+
+```bash
+GLASS_HOUR_ARTIFACT_DIR="$(mktemp -d)" bash tests/run_all.sh
+```
+
+The browser assertions validate scene variance, actor/camera state, budgets, and errors. PNG bytes are intentionally not treated as deterministic goldens because animation and capture frame timing vary between runs.
+
 ## 6. Delivery rubric self-assessment
 
 | Dimension | Score | Basis |
 |---|---:|---|
 | Narrative logic | 5 / 5 | Explicit two-variant graph, branch-exclusive facts, red-herring payoff, 24-path audit, redundant proof chains |
-| Visual identity | 4 / 5 | Coherent geometric-noir language across four procedural spaces; intentionally limited character animation and no external art pack |
+| Visual identity | 4 / 5 | Coherent geometric-noir language, articulated character performances, and cinematic dialogue/ending staging across four procedural spaces; no external art pack |
 | Mechanic depth | 5 / 5 | Free exploration, evidence collection, notebook connections, ask/present interrogation, contradictions, and evidence-cited accusation interact materially |
 | Performance | 4 / 5 | Strong automated real-WebGL headroom and adaptive quality; no physical target-laptop benchmark in delivery environment |
 | Replayability | 5 / 5 | Culprit/cause branch, search lead, first-interview lead, confrontation keystone, proof-quality ending, and branch-specific resolution |

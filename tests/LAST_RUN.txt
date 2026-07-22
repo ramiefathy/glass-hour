@@ -1,11 +1,10 @@
-
 [1/7] Static delivery paths
 Static delivery audit passed: entry point, module imports, bundled renderer, license, and all required HTTP paths returned non-empty 200 responses.
 
 [2/7] JavaScript syntax
 
 [3/7] Core branch tests
-All core branch, ending, gate, and red-herring tests passed.
+All core branch, ending, gate, red-herring, variant-metadata, and save-normalization tests passed.
 
 [4/7] Solution-graph audit
 Solution-graph audit passed: 24 decision combinations, two culprit variants, three ending classes, red-herring payoff, and redundant proof chains.
@@ -26,9 +25,9 @@ PASS  15.90:1  Skip-link ink on paper
 All 11 semantic text combinations meet or exceed 4.5:1.
 
 [6/7] Browser UI smoke test
-Browser smoke test passed: cold start, persisted-state reload, settings, notebook, dialogue, keyboard-built accusation, both branches, all ending classes, and save writes.
+Browser smoke test passed: deterministic text/time hooks, fullscreen keyboard control, cold start, persisted reload, settings, focus-safe dialogue, articulated NPC reactions, blur-key cleanup, keyboard accusation, idempotent ending resume, all ending classes, draft reset, and save writes.
 
 [7/7] Real WebGL smoke test
-Real WebGL smoke test passed: bundled Three.js loaded, context created, all procedural act builders rendered, cold start was 0.62s, and the minimum scene telemetry was 124 FPS. Max scene budget: 161 draw calls / 14,504 triangles. Context: WebGL 2.0 (OpenGL ES 3.0 Chromium); WebKit WebGL; 1440×900.
+Real WebGL smoke test passed: bundled Three.js loaded, all procedural acts rendered, articulated NPC reactions and cinematic framing executed, live shadow maps resized, and all ending tableaux rendered; cold start was 0.56s, and the minimum scene telemetry was 120 FPS. Max scene budget: 161 draw calls / 23,488 triangles. Context: WebGL 2.0 (OpenGL ES 3.0 Chromium); WebKit WebGL; 1440×900.
 
 All available verification stages completed.
