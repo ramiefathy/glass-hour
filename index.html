@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#071116" />
+  <meta name="description" content="The Glass Hour — a browser-based 3D murder mystery investigation." />
+  <meta name="theme-color" content="#0d1117" />
+  <link rel="canonical" href="https://ramiefathy.com/murder-mystery/" />
+  <meta property="og:title" content="The Glass Hour" />
+  <meta property="og:description" content="A browser-playable 3D murder-mystery investigation." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://ramiefathy.com/murder-mystery/" />
+  <title>The Glass Hour</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#hud-actions">Skip to case controls</a>
+
+  <main id="game-shell" aria-label="The Glass Hour investigation game">
+    <canvas id="game-canvas" aria-label="Interactive 3D crime scene. Use WASD to move, mouse to look, and E to inspect." tabindex="0"></canvas>
+
+    <div id="loading-screen" class="screen-layer loading-screen" role="status" aria-live="polite">
+      <div class="loading-mark" aria-hidden="true">◇</div>
+      <p class="eyebrow">VALE HOUSE · 17 MARCH 1938</p>
+      <h1>THE GLASS HOUR</h1>
+      <p id="loading-copy">Preparing the scene…</p>
+      <div class="loading-rule" aria-hidden="true"><span></span></div>
+    </div>
+
+    <section id="fatal-screen" class="screen-layer fatal-screen hidden" role="alert" aria-labelledby="fatal-title">
+      <div class="fatal-panel">
+        <p class="eyebrow">RENDERER ERROR</p>
+        <h1 id="fatal-title">THE SCENE COULD NOT OPEN</h1>
+        <p id="fatal-copy">The renderer could not be loaded. Serve the complete folder from a local web server and reload; the bundled copy works offline, with pinned CDN copies used only as fallbacks.</p>
+        <button id="fatal-reload" class="btn primary" type="button">Reload</button>
+      </div>
+    </section>
+
+    <section id="title-screen" class="screen-layer title-screen hidden" aria-labelledby="game-title">
+      <div class="title-vignette" aria-hidden="true"></div>
+      <div class="title-content">
+        <p class="eyebrow">A GEOMETRIC-NOIR INVESTIGATION</p>
+        <h1 id="game-title"><span>THE</span> GLASS HOUR</h1>
+        <p class="title-deck">A blackout. A body beneath the Meridian Clock. Three people with precise reasons to lie.</p>
+        <div class="title-actions">
+          <button id="new-case-btn" class="btn primary" type="button">Begin new case</button>
+          <button id="continue-btn" class="btn secondary hidden" type="button">Continue saved case</button>
+          <button id="title-settings-btn" class="btn text-btn" type="button">Display & accessibility</button>
+        </div>
+        <p class="title-note">Keyboard + mouse · autosaves locally · approximately 20–40 minutes</p>
+      </div>
+      <div class="title-corner corner-a" aria-hidden="true"></div>
+      <div class="title-corner corner-b" aria-hidden="true"></div>
+    </section>
+
+    <header id="hud" class="hud hidden" aria-label="Investigation status">
+      <div class="case-status">
+        <p id="act-label" class="eyebrow">ACT I · ARRIVAL</p>
+        <h2 id="scene-title">The Glasshouse</h2>
+        <p id="objective-copy">Document the scene.</p>
+      </div>
+      <nav id="hud-actions" class="hud-actions" aria-label="Case controls">
+        <button id="notebook-btn" class="hud-button" type="button" aria-keyshortcuts="N">
+          <span aria-hidden="true">▤</span><span>Case file</span><kbd>N</kbd>
+        </button>
+        <button id="controls-btn" class="hud-button" type="button">
+          <span aria-hidden="true">?</span><span>Controls</span>
+        </button>
+        <button id="settings-btn" class="hud-button" type="button">
+          <span aria-hidden="true">◐</span><span>Display</span>
+        </button>
+      </nav>
+    </header>
+
+    <div id="reticle" class="reticle hidden" aria-hidden="true"><span></span></div>
+    <div id="interaction-prompt" class="interaction-prompt hidden" role="status" aria-live="polite"></div>
+    <div id="focus-hint" class="focus-hint hidden">Click the scene to resume mouse look</div>
+
+    <aside id="telemetry" class="telemetry hidden" aria-label="Rendering status">
+      <span id="quality-label">AUTO</span>
+      <span class="telemetry-divider" aria-hidden="true"></span>
+      <span id="fps-label">— FPS</span>
+    </aside>
+
+    <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <section id="modal-backdrop" class="modal-backdrop hidden" aria-hidden="true">
+      <div id="modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header class="modal-header">
+          <div>
+            <p id="modal-kicker" class="eyebrow">CASE FILE</p>
+            <h2 id="modal-title">Evidence</h2>
+          </div>
+          <button id="modal-close" class="icon-button" type="button" aria-label="Close dialog">×</button>
+        </header>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </section>
+
+    <div id="screen-reader-status" class="sr-only" aria-live="polite"></div>
+  </main>
+
+  <noscript>
+    <div class="noscript">JavaScript is required to play The Glass Hour.</div>
+  </noscript>
+
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
